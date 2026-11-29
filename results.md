@@ -102,7 +102,70 @@ ModelSim transcript:
 
 ### 16-bit multiplication (`WIDTH = 16`)
 
-_Pending._
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 60 | 22,320 | < 1 % |
+| Total registers | 55 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 64 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+**Register count check.** `hi` (16, top bit removed) + `lo` (16) + `a_r` (16) + `cnt` (5) + `busy` (1) + `done` (1) = **55**.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **302.76 MHz** |
+| Restricted Fmax | 250.0 MHz (limited by the clock pin's maximum I/O toggle rate) |
+| Critical path delay (clock period at Fmax) | 3.303 ns |
+| Setup slack at the 5 ns target | +1.697 ns |
+| Latency | 17 cycles |
+| **Latency (ns)** | **17 × 3.303 = 56.2 ns** |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `mult_shift_add_seq:g_seq.g_sa.u_core\|lo[0]` |
+| To | `mult_shift_add_seq:g_seq.g_sa.u_core\|hi[15]` |
+| Data delay | 3.240 ns |
+| Clock skew | −0.058 ns |
+| Number of logic levels | 2 |
+
+<!-- "To" node was truncated in the Timing Analyzer view; confirm the full name is hi[15]. -->
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 19 | 1.886 ns | 58 % |
+| IC (routing) | 18 | 1.155 ns | 36 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 6 % |
+
+All 10 slowest paths start at `lo[0]` and end in `hi[13]`, `hi[14]` or `hi[15]`.
+
+**Compared with 8-bit.** The path is the same (`lo[0]` → carry chain → top bit of `hi`), but the carry chain is twice as long. Cell delay rose from 1.422 ns to 1.886 ns, about 58 ps per extra bit, while routing delay stayed almost the same (1.185 → 1.155 ns). Fmax fell 13 % (348.55 → 302.76 MHz). Latency in nanoseconds more than doubled (25.8 → 56.2 ns), because the cycle count doubled *and* each cycle got longer.
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 17 cycles |
+| Simulated time | 342,105 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=16 ARCH=0 : 2012 tests, 0 errors, latency=17 cycles -> PASS
+```
 
 ### 32-bit multiplication (`WIDTH = 32`)
 
