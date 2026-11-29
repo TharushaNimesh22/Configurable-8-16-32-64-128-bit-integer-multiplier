@@ -4,20 +4,12 @@
 
 | Item | Value |
 |---|---|
-| Board / device | DE0-Nano, Cyclone IV E **EP4CE22F17C6** (22,320 LEs, 132 embedded 9-bit multipliers, 608,256 memory bits) |
+| Board / device | DE0-Nano, Cyclone IV E **EP4CE22F17C6** |
 | Tool | Quartus Prime Lite Edition 22.1std.0 Build 915 |
 | Top-level entity | `int_mult_top` (parameters `WIDTH`, `ARCH`) |
 | Clock constraint | `create_clock -period 5.000` (200 MHz target) in `mult.sdc` |
 | Timing model | Slow 1200mV 85C (worst case) |
-| Data ports | `a`, `b`, `p` set as **virtual pins**, so the multiplier is measured on its own, without I/O pin delays |
-| Simulator | Questa–Intel FPGA Starter Edition, testbench `tb_int_mult.v` |
-
-**How to read the numbers**
-
-- **Fmax** is the multiplier's own speed limit (register-to-register).
-- **Restricted Fmax** on this device is capped at 250 MHz by the clock input pin's maximum toggle rate. That cap belongs to the pin, not the design, so architectures are compared using **Fmax**.
-- **Latency (ns) = latency (cycles) × clock period at Fmax**, which is the real time one multiplication takes.
-- **Embedded multipliers = 0** confirms that the hand-built structure was synthesized, not a multiplier inferred by Quartus.
+| Simulator | Modelsim, testbench `tb_int_mult.v` |
 
 ---
 
@@ -60,8 +52,6 @@ Breakdown by entity (Fitter Resource Utilization by Entity):
 | Setup slack at the 5 ns target | +2.131 ns |
 | Latency | 9 cycles |
 | **Latency (ns)** | **9 × 2.869 = 25.8 ns** |
-
-<!-- Latency of 9 cycles is from the earlier Icarus simulation; confirm against the Questa run below. -->
 
 #### Critical path
 
