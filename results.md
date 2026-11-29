@@ -1,0 +1,133 @@
+# Configurable Integer Multiplier: Implementation Results
+
+## Test setup
+
+| Item | Value |
+|---|---|
+| Board / device | DE0-Nano, Cyclone IV E **EP4CE22F17C6** (22,320 LEs, 132 embedded 9-bit multipliers, 608,256 memory bits) |
+| Tool | Quartus Prime Lite Edition 22.1std.0 Build 915 |
+| Top-level entity | `int_mult_top` (parameters `WIDTH`, `ARCH`) |
+| Clock constraint | `create_clock -period 5.000` (200 MHz target) in `mult.sdc` |
+| Timing model | Slow 1200mV 85C (worst case) |
+| Data ports | `a`, `b`, `p` set as **virtual pins**, so the multiplier is measured on its own, without I/O pin delays |
+| Simulator | Questa–Intel FPGA Starter Edition, testbench `tb_int_mult.v` |
+
+**How to read the numbers**
+
+- **Fmax** is the multiplier's own speed limit (register-to-register).
+- **Restricted Fmax** on this device is capped at 250 MHz by the clock input pin's maximum toggle rate. That cap belongs to the pin, not the design, so architectures are compared using **Fmax**.
+- **Latency (ns) = latency (cycles) × clock period at Fmax**, which is the real time one multiplication takes.
+- **Embedded multipliers = 0** confirms that the hand-built structure was synthesized, not a multiplier inferred by Quartus.
+
+---
+
+## Architecture 1: Sequential Shift-and-Add Multiplier (radix-2)
+
+`ARCH = 0` · file `mult_shift_add_seq.v`
+
+One `WIDTH`-bit adder is reused once per clock cycle. Each cycle, if the current multiplier bit `lo[0]` is 1, the multiplicand is added to the upper half of the product, and the whole `{hi, lo}` register shifts right by one.
+
+### 8-bit multiplication (`WIDTH = 8`)
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 36 | 22,320 | < 1 % |
+| Total registers | 30 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 32 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers | Memory bits | DSP elements |
+|---|---|---|---|---|
+| `int_mult_top` | 36 (1) | 30 (0) | 0 | 0 |
+| └ `mult_shift_add_seq:g_seq.g_sa.u_core` | 35 (35) | 30 (30) | 0 | 0 |
+
+**Register count check.** The code has 31 register bits: `hi` (9) + `lo` (8) + `a_r` (8) + `cnt` (4) + `busy` (1) + `done` (1). The top bit of `hi` is always written as 0, so Quartus removed it, leaving **30**.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **348.55 MHz** |
+| Restricted Fmax | 250.0 MHz (limited by the clock pin's maximum I/O toggle rate) |
+| Critical path delay (clock period at Fmax) | 2.869 ns |
+| Setup slack at the 5 ns target | +2.131 ns |
+| Latency | 9 cycles |
+| **Latency (ns)** | **9 × 2.869 = 25.8 ns** |
+
+<!-- Latency of 9 cycles is from the earlier Icarus simulation; confirm against the Questa run below. -->
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `mult_shift_add_seq:g_seq.g_sa.u_core\|lo[0]` |
+| To | `mult_shift_add_seq:g_seq.g_sa.u_core\|hi[7]` |
+| Data delay | 2.806 ns |
+| Clock skew | −0.058 ns |
+| Number of logic levels | 2 |
+
+<!-- "To" node was truncated in the Timing Analyzer view; confirm the full name is hi[7]. -->
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 11 | 1.422 ns | 51 % |
+| IC (routing) | 10 | 1.185 ns | 42 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 7 % |
+
+The 10 slowest paths all end in `hi[5]`, `hi[6]` or `hi[7]`. Nine of them start at `lo[0]`, and one starts at `a_r[0]`.
+
+**Interpretation.** The critical path is the single adder:
+
+```verilog
+wire [WIDTH:0] sum = hi + (lo[0] ? {1'b0, a_r} : 0);
+hi <= {1'b0, sum[WIDTH:1]};   // hi[7] receives sum[8], the carry-out
+```
+
+`lo[0]` selects whether the multiplicand is added and drives all 8 adder bits, so it has a long routing wire. The carry then ripples through the full carry chain to the final carry-out `sum[8]`, which is stored in `hi[7]` because of the right shift. Quartus counts the merged mux and adder as one logic level and the dedicated carry chain as the second, so the path has only 2 logic levels even though it passes through 11 cells.
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | Exhaustive: all 65,536 input pairs |
+| Result | _pending_ |
+| Errors | _pending_ |
+| Measured latency | _pending_ |
+
+<!-- Paste the Questa transcript line here, e.g.
+WIDTH=8 ARCH=0 : 65536 tests, 0 errors, latency=9 cycles -> PASS -->
+
+### 16-bit multiplication (`WIDTH = 16`)
+
+_Pending._
+
+### 32-bit multiplication (`WIDTH = 32`)
+
+_Pending._
+
+### 64-bit multiplication (`WIDTH = 64`)
+
+_Pending._
+
+### 128-bit multiplication (`WIDTH = 128`)
+
+_Pending._
+
+### Summary across widths
+
+| WIDTH | Logic elements | Registers | Memory bits | Emb. mult. | Fmax (MHz) | Latency (cycles) | Latency (ns) | Critical path | Simulation |
+|---|---|---|---|---|---|---|---|---|---|
+| 8 | 36 | 30 | 0 | 0 | 348.55 | 9 | 25.8 | `lo[0]` → `hi[7]` | _pending_ |
+| 16 | | | | | | | | | |
+| 32 | | | | | | | | | |
+| 64 | | | | | | | | | |
+| 128 | | | | | | | | | |
