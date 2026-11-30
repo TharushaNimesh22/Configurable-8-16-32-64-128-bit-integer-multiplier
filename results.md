@@ -406,6 +406,7 @@ The constant part (about 2.4 ns) is register overhead and `lo[0]`'s routing; the
 
 **Overall.** This is the minimum-cost design: tiny and simple, with a high clock frequency at small widths. But it is the slowest in latency, because it processes only one multiplier bit per cycle. It is the baseline against which the other architectures will be compared.
 
+---
 
 ## Architecture 2: Sequential Radix-4 Booth Multiplier
 
@@ -809,6 +810,8 @@ The slope (about 55 ps per bit) is the same carry chain as in Architecture 1. Th
 **The crossover is at 32 bits.** At 8 and 16 bits, Architecture 1 has the better area × delay product: Booth's extra logic (+31–42 %) costs more than its latency saving. From 32 bits on, Booth wins on area × delay, by about 21–25 %.
 
 **Recommendation.** For the lowest cost, Architecture 1. For lower latency at almost the same cost, Architecture 2, especially at 32 bits and above, where it is about 43 % faster for about a third more logic and is also the more efficient design overall.
+
+---
 
 ## Architecture 3: Sequential Radix-4 Booth Multiplier
 
