@@ -169,7 +169,70 @@ ModelSim transcript:
 
 ### 32-bit multiplication (`WIDTH = 32`)
 
-_Pending._
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 109 | 22,320 | < 1 % |
+| Total registers | 104 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 128 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+**Register count check.** `hi` (32, top bit removed) + `lo` (32) + `a_r` (32) + `cnt` (6) + `busy` (1) + `done` (1) = **104**.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **229.1 MHz** |
+| Restricted Fmax | 229.1 MHz (below the 250 MHz clock-pin limit, so now limited by the logic itself) |
+| Critical path delay (clock period at Fmax) | 4.365 ns |
+| Setup slack at the 5 ns target | +0.635 ns |
+| Latency | 33 cycles |
+| **Latency (ns)** | **33 × 4.365 = 144.0 ns** |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `mult_shift_add_seq:g_seq.g_sa.u_core\|lo[0]` |
+| To | `mult_shift_add_seq:g_seq.g_sa.u_core\|hi[31]` |
+| Data delay | 4.298 ns |
+| Clock skew | −0.062 ns |
+| Number of logic levels | 2 |
+
+<!-- "To" node was truncated in the Timing Analyzer view; confirm the full name is hi[31]. -->
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 35 | 2.814 ns | 65 % |
+| IC (routing) | 34 | 1.285 ns | 30 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 5 % |
+
+All 10 slowest paths start at `lo[0]` and end in `hi[29]`, `hi[30]` or `hi[31]`.
+
+**Compared with 16-bit.** The path is the same, with a carry chain twice as long. Cell delay rose from 1.886 ns to 2.814 ns, again about 58 ps per extra bit, so carry-chain delay is growing linearly with width. Routing grew only slightly (1.155 → 1.285 ns). The share of the path spent in logic keeps rising (51 % → 58 % → 65 %), showing that the carry chain increasingly dominates. Fmax fell 24 % (302.76 → 229.1 MHz) and is now below the 250 MHz clock-pin limit, so Fmax and Restricted Fmax are equal. Latency in nanoseconds rose 2.6× (56.2 → 144.0 ns).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 33 cycles |
+| Simulated time | 664,025 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=32 ARCH=0 : 2012 tests, 0 errors, latency=33 cycles -> PASS
+```
 
 ### 64-bit multiplication (`WIDTH = 64`)
 
