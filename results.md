@@ -405,3 +405,198 @@ The constant part (about 2.4 ns) is register overhead and `lo[0]`'s routing; the
 | 128 | 1,202.0 | 3.1× |
 
 **Overall.** This is the minimum-cost design: tiny and simple, with a high clock frequency at small widths. But it is the slowest in latency, because it processes only one multiplier bit per cycle. It is the baseline against which the other architectures will be compared.
+
+
+## Architecture 2: Sequential Radix-4 Booth Multiplier
+
+`ARCH = 1` · file `mult_booth_r4_seq.v`
+
+### 8-bit multiplication (`WIDTH = 8`)
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 47 | 22,320 | < 1 % |
+| Total registers | 33 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 32 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 47 (0) | 33 (0) |
+| └ `mult_booth_r4_seq:g_seq.g_bs.u_core` | 47 (47) | 33 (33) |
+
+**Register count check.** The code has 36 register bits: `hi` (12) + `lo` (10) + `q` (1) + `a_r` (8) + `cnt` (3) + `busy` (1) + `done` (1). Synthesis removed 3 redundant bits, leaving **33**.
+
+<!-- Confirm which 3 bits were removed: Analysis & Synthesis > Optimization Results > Register Statistics > Registers Removed During Synthesis. -->
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **284.58 MHz** |
+| Restricted Fmax | 250.0 MHz (limited by the clock pin's maximum I/O toggle rate) |
+| Critical path delay (clock period at Fmax) | 3.514 ns |
+| Setup slack at the 5 ns target | +1.486 ns |
+| Latency | 6 cycles |
+| **Latency (ns)** | **6 × 3.514 = 21.1 ns** |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `mult_booth_r4_seq:g_seq.g_bs.u_core\|q` |
+| To | `mult_booth_r4_seq:g_seq.g_bs.u_core\|hi[7]` |
+| Data delay | 3.448 ns |
+| Clock skew | −0.061 ns |
+| Number of logic levels | 3 |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 10 | 1.884 ns | 55 % |
+| IC (routing) | 9 | 1.365 ns | 40 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 6 % |
+
+The 10 slowest paths start at `q`, `lo[1]` or `a_r[1]` and end in `hi[5]`, `hi[6]`, `hi[7]` or `hi[10]`.
+
+**Interpretation.** The path starts at the Booth encoder inputs (`q` is the overlap bit, `lo[1]` the upper bit of the pair), not at a single select bit as in Architecture 1:
+
+```verilog
+wire [2:0] t   = {lo[1], lo[0], q};                    // Booth encoder inputs
+wire       one = t[1] ^ t[0];
+wire       two = (t[2] ^ t[1]) & ~(t[1] ^ t[0]);
+wire       neg = t[2];
+wire [HW-1:0] mag = one ? ax : (two ? (ax << 1) : 0);  // select 0, a or 2a
+wire [HW-1:0] sum = hi + (mag ^ {HW{neg}}) + neg;      // negate, then add
+```
+
+The encoder, the ×1/×2 select and the negation XOR add one logic level (3 instead of 2) in front of the carry chain. Each cycle is therefore longer than in Architecture 1, but there are fewer cycles.
+
+**Compared with Architecture 1 (8-bit).** Latency fell from 9 to 6 cycles (−33 %), while Fmax fell from 348.55 MHz to 284.58 MHz (−18 %). The net result is **21.1 ns against 25.8 ns, 18 % faster**, for 31 % more logic elements (47 against 36).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | Exhaustive: all 65,536 input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 6 cycles |
+| Simulated time | 3,932,355 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=8 ARCH=1 : 65536 tests, 0 errors, latency=6 cycles -> PASS
+```
+
+### 16-bit multiplication (`WIDTH = 16`)
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 85 | 22,320 | < 1 % |
+| Total registers | 58 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 64 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+**Register count check.** The code has 61 register bits: `hi` (20) + `lo` (18) + `q` (1) + `a_r` (16) + `cnt` (4) + `busy` (1) + `done` (1). Synthesis removed 3 redundant bits, the same number as at 8 bits, leaving **58**.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **245.34 MHz** |
+| Restricted Fmax | 245.34 MHz (below the 250 MHz clock-pin limit, so limited by the logic) |
+| Critical path delay (clock period at Fmax) | 4.076 ns |
+| Setup slack at the 5 ns target | +0.924 ns |
+| Latency | 10 cycles |
+| **Latency (ns)** | **10 × 4.076 = 40.8 ns** |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `mult_booth_r4_seq:g_seq.g_bs.u_core\|lo[1]` |
+| To | `mult_booth_r4_seq:g_seq.g_bs.u_core\|hi[16]` |
+| Data delay | 4.007 ns |
+| Clock skew | −0.064 ns |
+| Number of logic levels | 3 |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 16 | 2.213 ns | 55 % |
+| IC (routing) | 15 | 1.595 ns | 40 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 5 % |
+
+Nine of the 10 slowest paths start at `lo[1]` and one at `lo[0]`, both Booth encoder inputs. They end in `hi[14]`, `hi[15]` or `hi[16]`.
+
+**Compared with 8-bit.** The path is the same kind: Booth encoder input → encoder and multiple-select (3 logic levels) → carry chain → upper bits of `hi`. Here it starts at `lo[1]` instead of `q`; both feed the same encoder. The clock period rose from 3.514 ns to 4.076 ns (about 70 ps per extra bit), and Fmax fell 14 % (284.58 → 245.34 MHz).
+
+**Compared with Architecture 1 (16-bit).** Latency fell from 17 to 10 cycles (−41 %), while Fmax fell from 302.76 MHz to 245.34 MHz (−19 %). The net result is **40.8 ns against 56.2 ns, 27 % faster** (the saving was 18 % at 8 bits), for 42 % more logic elements (85 against 60). The advantage grows with width because the cycle saving approaches 50 % (WIDTH/2 + 2 against WIDTH + 1 cycles), while the Fmax penalty stays about the same.
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 10 cycles |
+| Simulated time | 201,265 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=16 ARCH=1 : 2012 tests, 0 errors, latency=10 cycles -> PASS
+```
+
+### 32-bit multiplication (`WIDTH = 32`)
+
+### 64-bit multiplication (`WIDTH = 64`)
+
+### 128-bit multiplication (`WIDTH = 128`)
+
+### Summary across widths
+
+| WIDTH | Logic elements | Registers | Memory bits | Emb. mult. | Fmax (MHz) | Latency (cycles) | Latency (ns) | Critical path | Simulation |
+|---|---|---|---|---|---|---|---|---|---|
+| 8 | 47 | 33 | 0 | 0 | 284.58 | 6 | 21.1 | `q` → `hi[7]` | PASS (65,536 / 65,536) |
+| 16 | 85 | 58 | 0 | 0 | 245.34 | 10 | 40.8 | `lo[1]` → `hi[16]` | PASS (2,012 / 2,012) |
+| 32 | 109 | 104 | 0 | 0 | 229.1 | 33 | 144.0 | `lo[0]` → `hi[31]` | PASS (2,012 / 2,012) |
+| 64 | 206 | 201 | 0 | 0 | 169.81 | 65 | 382.8 | `lo[0]` → `hi[63]` | PASS (2,012 / 2,012) |
+| 128 | 399 | 394 | 0 | 0 | 107.32 | 129 | 1,202.0 | `lo[0]` → `hi[122]` | PASS (2,012 / 2,012) |
+
+## Architecture 3: Sequential Radix-4 Booth Multiplier
+
+### 16-bit multiplication (`WIDTH = 16`)
+
+### 32-bit multiplication (`WIDTH = 32`)
+
+### 64-bit multiplication (`WIDTH = 64`)
+
+### 128-bit multiplication (`WIDTH = 128`)
+
+### Summary across widths
+
+| WIDTH | Logic elements | Registers | Memory bits | Emb. mult. | Fmax (MHz) | Latency (cycles) | Latency (ns) | Critical path | Simulation |
+|---|---|---|---|---|---|---|---|---|---|
+| 8 | 36 | 30 | 0 | 0 | 348.55 | 9 | 25.8 | `lo[0]` → `hi[7]` | PASS (65,536 / 65,536) |
+| 16 | 60 | 55 | 0 | 0 | 302.76 | 17 | 56.2 | `lo[0]` → `hi[15]` | PASS (2,012 / 2,012) |
+| 32 | 109 | 104 | 0 | 0 | 229.1 | 33 | 144.0 | `lo[0]` → `hi[31]` | PASS (2,012 / 2,012) |
+| 64 | 206 | 201 | 0 | 0 | 169.81 | 65 | 382.8 | `lo[0]` → `hi[63]` | PASS (2,012 / 2,012) |
+| 128 | 399 | 394 | 0 | 0 | 107.32 | 129 | 1,202.0 | `lo[0]` → `hi[122]` | PASS (2,012 / 2,012) |
