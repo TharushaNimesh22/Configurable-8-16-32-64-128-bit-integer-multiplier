@@ -348,7 +348,7 @@ All 10 slowest paths start at `lo[0]` and end in `hi[120]`–`hi[127]`.
 
 **Clock skew decides the critical path.** The path to `hi[127]` (Path #2) has a longer data delay (9.565 ns) than Path #1 (9.266 ns). But its clock skew is +0.280 ns: the clock reaches `hi[127]` later, which gives that path more time. Its slack is therefore slightly better (−4.290 ns against −4.318 ns), and the path to `hi[122]` is the critical one. Slack depends on data delay and clock skew together.
 
-**Compared with 64-bit.** Total data delay rose from 5.818 ns to 9.266 ns, about 54 ps per extra bit, in line with the earlier widths. The split changed, though: cell delay grew only 43 ps per bit (previously 58 ps per bit), while routing rose from 0.949 ns to 1.618 ns. The most likely reason is that Quartus limits carry chains on Cyclone IV to about 70 bits by default, so the 129-bit chain is split into segments joined by general routing. Fmax fell 37 % (169.81 → 107.32 MHz), and latency in nanoseconds rose 3.1× (382.8 → 1,202.0 ns).
+**Compared with 64-bit.** Total data delay rose from 5.818 ns to 9.266 ns, about 54 ps per extra bit, in line with the earlier widths. The split changed, though: cell delay grew only 43 ps per bit (previously 58 ps per bit), while routing rose from 0.949 ns to 1.618 ns. This is most likely placement variation by the fitter. The 128-bit radix-4 Booth design, whose carry chain is even longer, did not show the same routing increase. Fmax fell 37 % (169.81 → 107.32 MHz), and latency in nanoseconds rose 3.1× (382.8 → 1,202.0 ns).
 
 #### Functional simulation
 
@@ -567,9 +567,210 @@ ModelSim transcript:
 
 ### 32-bit multiplication (`WIDTH = 32`)
 
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 150 | 22,320 | < 1 % |
+| Total registers | 107 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 128 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+**Register count check.** The code has 110 register bits: `hi` (36) + `lo` (34) + `q` (1) + `a_r` (32) + `cnt` (5) + `busy` (1) + `done` (1). Synthesis removed 3 redundant bits, the same number as at 8 and 16 bits, leaving **107**.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **218.77 MHz** |
+| Restricted Fmax | 218.77 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 4.571 ns |
+| Setup slack at the 5 ns target | +0.429 ns |
+| Latency | 18 cycles |
+| **Latency (ns)** | **18 × 4.571 = 82.3 ns** |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `mult_booth_r4_seq:g_seq.g_bs.u_core\|lo[0]` |
+| To | `mult_booth_r4_seq:g_seq.g_bs.u_core\|hi[32]` |
+| Data delay | 4.856 ns |
+| Clock skew | **+0.290 ns** |
+| Number of logic levels | 3 |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 38 | 3.394 ns | 70 % |
+| IC (routing) | 37 | 1.263 ns | 26 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 4 % |
+
+Nine of the 10 slowest paths start at `lo[0]` and one at `lo[1]`, both Booth encoder inputs. They end between `hi[24]` and `hi[32]`.
+
+**Clock skew.** The data delay of Path #1 (4.856 ns) is longer than the clock period (4.571 ns). This is possible because its clock skew is +0.290 ns: the clock reaches the destination register `hi[32]` later than the source, which gives the data extra time. Path #2 (to `hi[27]`) has a shorter data delay (4.503 ns) but a skew of −0.061 ns, and ends with almost the same slack (0.431 ns against 0.429 ns).
+
+**Compared with 16-bit.** The path is the same kind: Booth encoder input → encoder and multiple-select (3 logic levels) → carry chain → upper bits of `hi`. The carry chain's share of the path rose from 55 % to 70 %. Fmax fell 11 % (245.34 → 218.77 MHz).
+
+**Compared with Architecture 1 (32-bit).** Latency fell from 33 to 18 cycles (−45 %), while Fmax fell only 5 % (229.1 → 218.77 MHz). The net result is **82.3 ns against 144.0 ns, 43 % faster**, for 38 % more logic elements (150 against 109). The Fmax penalty, about 18–19 % at 8 and 16 bits, shrinks to 5 % here: the Booth encoder adds a roughly fixed delay in front of the carry chain, and at 32 bits the carry chain (only 4 bits longer than in Architecture 1) dominates both designs.
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 18 cycles |
+| Simulated time | 362,225 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=32 ARCH=1 : 2012 tests, 0 errors, latency=18 cycles -> PASS
+```
+
 ### 64-bit multiplication (`WIDTH = 64`)
 
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 273 | 22,320 | 1 % |
+| Total registers | 204 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 256 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+**Register count check.** The code has 207 register bits: `hi` (68) + `lo` (66) + `q` (1) + `a_r` (64) + `cnt` (6) + `busy` (1) + `done` (1). Synthesis removed 3 redundant bits, the same number as at every other width, leaving **204**.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **156.59 MHz** |
+| Restricted Fmax | 156.59 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 6.386 ns |
+| Setup slack at the 5 ns target | −1.386 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 34 cycles |
+| **Latency (ns)** | **34 × 6.386 = 217.1 ns** |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `mult_booth_r4_seq:g_seq.g_bs.u_core\|q` |
+| To | `mult_booth_r4_seq:g_seq.g_bs.u_core\|hi[59]` |
+| Data delay | 6.326 ns |
+| Clock skew | −0.055 ns |
+| Number of logic levels | 3 |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 64 | 5.077 ns | 80 % |
+| IC (routing) | 63 | 1.050 ns | 17 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 3 % |
+
+The 10 slowest paths start at `q` or `lo[0]`, both Booth encoder inputs, and end between `hi[57]` and `hi[64]`.
+
+**Clock skew.** The critical path ends at `hi[59]`, not at the top bits. Paths to `hi[63]` and `hi[64]` have longer data delays (up to 6.565 ns), but their clock skew is +0.297 ns, against −0.055 ns for `hi[59]`, which gives them slightly better slack.
+
+**Compared with 32-bit.** The path is the same kind: Booth encoder input → encoder and multiple-select (3 logic levels) → carry chain → upper bits of `hi`. The carry chain's share of the path rose from 70 % to 80 %. Fmax fell 28 % (218.77 → 156.59 MHz).
+
+**Compared with Architecture 1 (64-bit).** Latency fell from 65 to 34 cycles (−48 %), while Fmax fell 8 % (169.81 → 156.59 MHz). The net result is **217.1 ns against 382.8 ns, 43 % faster**, the same saving as at 32 bits, for 33 % more logic elements (273 against 206).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 34 cycles |
+| Simulated time | 684,145 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=64 ARCH=1 : 2012 tests, 0 errors, latency=34 cycles -> PASS
+```
+
 ### 128-bit multiplication (`WIDTH = 128`)
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 535 | 22,320 | 2 % |
+| Total registers | 397 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 512 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+**Register count check.** The code has 400 register bits: `hi` (132) + `lo` (130) + `q` (1) + `a_r` (128) + `cnt` (7) + `busy` (1) + `done` (1). Synthesis removed 3 redundant bits, the same number as at every other width, leaving **397**.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **97.86 MHz** |
+| Restricted Fmax | 97.86 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 10.219 ns |
+| Setup slack at the 5 ns target | −5.219 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 66 cycles |
+| **Latency (ns)** | **66 × 10.219 = 674.5 ns** |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `mult_booth_r4_seq:g_seq.g_bs.u_core\|q` |
+| To | `mult_booth_r4_seq:g_seq.g_bs.u_core\|hi[123]` |
+| Data delay | 10.150 ns |
+| Clock skew | −0.064 ns |
+| Number of logic levels | 3 |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 128 | 8.548 ns | 84 % |
+| IC (routing) | 127 | 1.403 ns | 14 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 2 % |
+
+The 10 slowest paths start at `q` or `lo[0]`, both Booth encoder inputs, and end between `hi[122]` and `hi[128]`.
+
+**Clock skew.** As at 64 bits, the critical path ends below the top bits. Paths to `hi[127]` and `hi[128]` have longer data delays (up to 10.421 ns), but their clock skew is +0.288 ns, against −0.064 ns for `hi[123]`.
+
+**Compared with 64-bit.** The path is the same kind: Booth encoder input → encoder and multiple-select (3 logic levels) → carry chain → upper bits of `hi`. Cell delay rose from 5.077 ns to 8.548 ns, about 54 ps per extra bit, while routing stayed low (1.050 → 1.403 ns). The carry chain now makes up 84 % of the path. Fmax fell 38 % (156.59 → 97.86 MHz).
+
+**Compared with Architecture 1 (128-bit).** Latency fell from 129 to 66 cycles (−49 %), while Fmax fell 9 % (107.32 → 97.86 MHz). The net result is **674.5 ns against 1,202.0 ns, 44 % faster**, for 34 % more logic elements (535 against 399).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 66 cycles |
+| Simulated time | 1,327,985 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=128 ARCH=1 : 2012 tests, 0 errors, latency=66 cycles -> PASS
+```
 
 ### Summary across widths
 
@@ -577,9 +778,37 @@ ModelSim transcript:
 |---|---|---|---|---|---|---|---|---|---|
 | 8 | 47 | 33 | 0 | 0 | 284.58 | 6 | 21.1 | `q` → `hi[7]` | PASS (65,536 / 65,536) |
 | 16 | 85 | 58 | 0 | 0 | 245.34 | 10 | 40.8 | `lo[1]` → `hi[16]` | PASS (2,012 / 2,012) |
-| 32 | 109 | 104 | 0 | 0 | 229.1 | 33 | 144.0 | `lo[0]` → `hi[31]` | PASS (2,012 / 2,012) |
-| 64 | 206 | 201 | 0 | 0 | 169.81 | 65 | 382.8 | `lo[0]` → `hi[63]` | PASS (2,012 / 2,012) |
-| 128 | 399 | 394 | 0 | 0 | 107.32 | 129 | 1,202.0 | `lo[0]` → `hi[122]` | PASS (2,012 / 2,012) |
+| 32 | 150 | 107 | 0 | 0 | 218.77 | 18 | 82.3 | `lo[0]` → `hi[32]` | PASS (2,012 / 2,012) |
+| 64 | 273 | 204 | 0 | 0 | 156.59 | 34 | 217.1 | `q` → `hi[59]` | PASS (2,012 / 2,012) |
+| 128 | 535 | 397 | 0 | 0 | 97.86 | 66 | 674.5 | `q` → `hi[123]` | PASS (2,012 / 2,012) |
+
+### Conclusions for the Sequential Radix-4 Booth Multiplier
+
+**Resources grow linearly with width.** Logic elements rise from 47 to 535, about 4.2 per bit, against about 3 for Architecture 1. The extra logic is the Booth encoder, the ×1/×2 multiple select and the negation XOR. Registers are about 3 × WIDTH plus a few control bits; synthesis removed exactly 3 redundant bits at every width. Even at 128 bits the design uses only 2 % of the device. No memory bits and **no embedded multipliers** were used at any width.
+
+**The critical path is the Booth encoder followed by the carry chain.** At every width it starts at a Booth encoder input (`q`, `lo[0]` or `lo[1]`) and passes through 3 logic levels (encoder → multiple select and negation → carry chain), one more than Architecture 1. The clock period fits approximately:
+
+    T ≈ 3.07 ns + 0.056 ns × WIDTH
+
+The slope (about 55 ps per bit) is the same carry chain as in Architecture 1. The constant part is about 0.6 ns larger, which is the cost of the Booth encoder. As width grows, the carry chain's share of the path rises from 55 % at 8 bits to 84 % at 128 bits. From 32 bits on, clock skew of about +0.29 ns on some destination registers means the critical path ends a few bits below the top of `hi`.
+
+**Latency halves in cycles and nearly halves in nanoseconds.** The cycle count is WIDTH/2 + 2, against WIDTH + 1 for Architecture 1.
+
+## Architecture 1 vs. Architecture 2
+
+| WIDTH | Fmax A1 / A2 (MHz) | Latency A1 / A2 (ns) | Latency saving | Logic elements A1 / A2 | Extra logic | Area × delay A1 / A2 (LE·ns) |
+|---|---|---|---|---|---|---|
+| 8 | 348.55 / 284.58 | 25.8 / 21.1 | −18 % | 36 / 47 | +31 % | **929** / 992 |
+| 16 | 302.76 / 245.34 | 56.2 / 40.8 | −27 % | 60 / 85 | +42 % | **3,372** / 3,468 |
+| 32 | 229.1 / 218.77 | 144.0 / 82.3 | −43 % | 109 / 150 | +38 % | 15,696 / **12,345** |
+| 64 | 169.81 / 156.59 | 382.8 / 217.1 | −43 % | 206 / 273 | +33 % | 78,857 / **59,268** |
+| 128 | 107.32 / 97.86 | 1,202.0 / 674.5 | −44 % | 399 / 535 | +34 % | 479,598 / **360,858** |
+
+**Booth is faster at every width.** The Booth encoder adds a fixed delay of about 0.6 ns in front of the carry chain, while both designs share the same carry-chain slope. That fixed penalty costs 18–19 % in Fmax at 8 and 16 bits, but only 5–9 % from 32 bits on, where the carry chain dominates. Meanwhile the cycle count is almost halved. The latency saving therefore grows from 18 % at 8 bits to about 43–44 % from 32 bits on, approaching the 50 % limit set by processing two bits per cycle.
+
+**The crossover is at 32 bits.** At 8 and 16 bits, Architecture 1 has the better area × delay product: Booth's extra logic (+31–42 %) costs more than its latency saving. From 32 bits on, Booth wins on area × delay, by about 21–25 %.
+
+**Recommendation.** For the lowest cost, Architecture 1. For lower latency at almost the same cost, Architecture 2, especially at 32 bits and above, where it is about 43 % faster for about a third more logic and is also the more efficient design overall.
 
 ## Architecture 3: Sequential Radix-4 Booth Multiplier
 
@@ -597,6 +826,6 @@ ModelSim transcript:
 |---|---|---|---|---|---|---|---|---|---|
 | 8 | 36 | 30 | 0 | 0 | 348.55 | 9 | 25.8 | `lo[0]` → `hi[7]` | PASS (65,536 / 65,536) |
 | 16 | 60 | 55 | 0 | 0 | 302.76 | 17 | 56.2 | `lo[0]` → `hi[15]` | PASS (2,012 / 2,012) |
-| 32 | 109 | 104 | 0 | 0 | 229.1 | 33 | 144.0 | `lo[0]` → `hi[31]` | PASS (2,012 / 2,012) |
+| 32 | 150 | 107 | 0 | 0 | 218.77 | 18 | 82.3 | `lo[0]` → `hi[32]` | PASS (2,012 / 2,012) |
 | 64 | 206 | 201 | 0 | 0 | 169.81 | 65 | 382.8 | `lo[0]` → `hi[63]` | PASS (2,012 / 2,012) |
 | 128 | 399 | 394 | 0 | 0 | 107.32 | 129 | 1,202.0 | `lo[0]` → `hi[122]` | PASS (2,012 / 2,012) |
