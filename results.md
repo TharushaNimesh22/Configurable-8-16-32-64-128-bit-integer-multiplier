@@ -301,14 +301,107 @@ ModelSim transcript:
 
 ### 128-bit multiplication (`WIDTH = 128`)
 
-_Pending._
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 399 | 22,320 | 2 % |
+| Total registers | 394 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 512 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+**Register count check.** `hi` (128, top bit removed) + `lo` (128) + `a_r` (128) + `cnt` (8) + `busy` (1) + `done` (1) = **394**.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **107.32 MHz** |
+| Restricted Fmax | 107.32 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 9.318 ns |
+| Setup slack at the 5 ns target | −4.318 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 129 cycles |
+| **Latency (ns)** | **129 × 9.318 = 1,202.0 ns** |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `mult_shift_add_seq:g_seq.g_sa.u_core\|lo[0]` |
+| To | `mult_shift_add_seq:g_seq.g_sa.u_core\|hi[122]` |
+| Data delay | 9.266 ns |
+| Clock skew | −0.047 ns |
+| Number of logic levels | 2 |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 115 | 7.449 ns | 80 % |
+| IC (routing) | 114 | 1.618 ns | 17 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 2 % |
+
+All 10 slowest paths start at `lo[0]` and end in `hi[120]`–`hi[127]`.
+
+**Clock skew decides the critical path.** The path to `hi[127]` (Path #2) has a longer data delay (9.565 ns) than Path #1 (9.266 ns). But its clock skew is +0.280 ns: the clock reaches `hi[127]` later, which gives that path more time. Its slack is therefore slightly better (−4.290 ns against −4.318 ns), and the path to `hi[122]` is the critical one. Slack depends on data delay and clock skew together.
+
+**Compared with 64-bit.** Total data delay rose from 5.818 ns to 9.266 ns, about 54 ps per extra bit, in line with the earlier widths. The split changed, though: cell delay grew only 43 ps per bit (previously 58 ps per bit), while routing rose from 0.949 ns to 1.618 ns. The most likely reason is that Quartus limits carry chains on Cyclone IV to about 70 bits by default, so the 129-bit chain is split into segments joined by general routing. Fmax fell 37 % (169.81 → 107.32 MHz), and latency in nanoseconds rose 3.1× (382.8 → 1,202.0 ns).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 129 cycles |
+| Simulated time | 2,595,545 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=128 ARCH=0 : 2012 tests, 0 errors, latency=129 cycles -> PASS
+```
 
 ### Summary across widths
 
 | WIDTH | Logic elements | Registers | Memory bits | Emb. mult. | Fmax (MHz) | Latency (cycles) | Latency (ns) | Critical path | Simulation |
 |---|---|---|---|---|---|---|---|---|---|
-| 8 | 36 | 30 | 0 | 0 | 348.55 | 9 | 25.8 | `lo[0]` → `hi[7]` | _pending_ |
-| 16 | | | | | | | | | |
-| 32 | | | | | | | | | |
-| 64 | | | | | | | | | |
-| 128 | | | | | | | | | |
+| 8 | 36 | 30 | 0 | 0 | 348.55 | 9 | 25.8 | `lo[0]` → `hi[7]` | PASS (65,536 / 65,536) |
+| 16 | 60 | 55 | 0 | 0 | 302.76 | 17 | 56.2 | `lo[0]` → `hi[15]` | PASS (2,012 / 2,012) |
+| 32 | 109 | 104 | 0 | 0 | 229.1 | 33 | 144.0 | `lo[0]` → `hi[31]` | PASS (2,012 / 2,012) |
+| 64 | 206 | 201 | 0 | 0 | 169.81 | 65 | 382.8 | `lo[0]` → `hi[63]` | PASS (2,012 / 2,012) |
+| 128 | 399 | 394 | 0 | 0 | 107.32 | 129 | 1,202.0 | `lo[0]` → `hi[122]` | PASS (2,012 / 2,012) |
+
+### Conclusions for the Sequential Shift-and-Add Multiplier
+
+**Resources grow linearly with width.** Logic elements rise from 36 to 399, about 3 per bit: one adder bit, one mux bit and the shift logic. Registers follow 3 × WIDTH + log2(WIDTH + 1) + 2 exactly: `hi`, `lo` and `a_r`, plus the counter and two control flags. Even at 128 bits the design uses only 2 % of the device. No memory bits and **no embedded multipliers** were used at any width, so the hand-built structure was synthesized in every case, not a multiplier inferred by Quartus.
+
+**The critical path is the single adder's carry chain.** At every width the path runs from `lo[0]`, the bit that decides whether to add, through the full carry chain to the top bits of `hi`, with only 2 logic levels. The clock period fits a straight line:
+
+    T ≈ 2.44 ns + 0.054 ns × WIDTH
+
+The constant part (about 2.4 ns) is register overhead and `lo[0]`'s routing; the slope (about 54 ps per bit) is the carry chain. As width grows, the carry chain's share of the path rises from about 51 % at 8 bits to 80 % at 64 and 128 bits.
+
+| WIDTH | Clock period (ns) | Model 2.44 + 0.054 × W (ns) |
+|---|---|---|
+| 8 | 2.869 | 2.87 |
+| 16 | 3.303 | 3.30 |
+| 32 | 4.365 | 4.17 |
+| 64 | 5.889 | 5.90 |
+| 128 | 9.318 | 9.35 |
+
+**Latency in nanoseconds grows almost quadratically.** The cycle count is WIDTH + 1, and each cycle also gets longer with width, so total latency is roughly (WIDTH + 1) × (2.44 + 0.054 × WIDTH) ns. Each doubling of width multiplied latency by 2.2×, 2.6×, 2.7× and 3.1×, approaching the 4× of a purely quadratic trend as the carry chain dominates.
+
+| WIDTH | Latency (ns) | Growth vs. previous width |
+|---|---|---|
+| 8 | 25.8 | – |
+| 16 | 56.2 | 2.2× |
+| 32 | 144.0 | 2.6× |
+| 64 | 382.8 | 2.7× |
+| 128 | 1,202.0 | 3.1× |
+
+**Overall.** This is the minimum-cost design: tiny and simple, with a high clock frequency at small widths. But it is the slowest in latency, because it processes only one multiplier bit per cycle. It is the baseline against which the other architectures will be compared.
