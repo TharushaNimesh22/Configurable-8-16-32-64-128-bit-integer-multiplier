@@ -236,7 +236,68 @@ ModelSim transcript:
 
 ### 64-bit multiplication (`WIDTH = 64`)
 
-_Pending._
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 206 | 22,320 | < 1 % |
+| Total registers | 201 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 256 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+**Register count check.** `hi` (64, top bit removed) + `lo` (64) + `a_r` (64) + `cnt` (7) + `busy` (1) + `done` (1) = **201**.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **169.81 MHz** |
+| Restricted Fmax | 169.81 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 5.889 ns |
+| Setup slack at the 5 ns target | −0.889 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 65 cycles |
+| **Latency (ns)** | **65 × 5.889 = 382.8 ns** |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `mult_shift_add_seq:g_seq.g_sa.u_core\|lo[0]` |
+| To | `mult_shift_add_seq:g_seq.g_sa.u_core\|hi[63]` |
+| Data delay | 5.818 ns |
+| Clock skew | −0.066 ns |
+| Number of logic levels | 2 |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 67 | 4.670 ns | 80 % |
+| IC (routing) | 66 | 0.949 ns | 16 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 3 % |
+
+All 10 slowest paths start at `lo[0]` and end in `hi[61]`, `hi[62]` or `hi[63]`.
+
+**Compared with 32-bit.** The path is the same, with a carry chain twice as long. Cell delay rose from 2.814 ns to 4.670 ns, again about 58 ps per extra bit. Routing delay fell slightly (1.285 → 0.949 ns): routing depends on placement and varies between runs, while carry-chain delay follows a steady linear trend. The carry chain now makes up 80 % of the path. Fmax fell 26 % (229.1 → 169.81 MHz), and latency in nanoseconds rose 2.7× (144.0 → 382.8 ns).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 65 cycles |
+| Simulated time | 1,307,865 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=64 ARCH=0 : 2012 tests, 0 errors, latency=65 cycles -> PASS
+```
 
 ### 128-bit multiplication (`WIDTH = 128`)
 
