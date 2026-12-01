@@ -1760,44 +1760,1062 @@ The design is functionally correct at 128 bits; it is simply too large for this 
 
 ---
 
-## Architecture 5: Sequential Radix-4 Booth Multiplier
+## Architecture 5: Pipelined Radix-4 Booth + Wallace Tree Multiplier
+
+`ARCH = 4` · files `mult_booth_wallace_pipe.v`, `wallace_tree_pipe.v`, `booth_r4_ppgen.v`, `csa.v`
+
+The same datapath as Architecture 4, cut into pipeline stages with a register after every step:
+
+| Stage | Contents |
+|---|---|
+| 1 | Input registers `a_r`, `b_r` |
+| 2 | Booth partial-product generation → `rows_r` |
+| 3 … L + 2 | One Wallace tree level per stage → `nxt_r` |
+| L + 3 | Final carry-propagate adder → `p` |
+
+L is the number of Wallace levels, so the latency is **L + 3 cycles** (6, 8, 9, 11 and 13 for 8–128 bits). A new multiplication can start every cycle, and each stage holds only a small part of the logic, so the clock can be much faster than in Architecture 4. `in_valid` is delayed through a matching shift register to give `out_valid`.
+
+**Throughput per logic element** (multiplications/µs per LE) is shown from this architecture on, since area × latency does not reflect what pipelining is for.
+
+### 8-bit multiplication (`WIDTH = 8`)
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 207 | 22,320 | < 1 % |
+| Total registers | 200 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 32 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 207 (0) | 200 (0) |
+| └ `mult_booth_wallace_pipe:g_pipe.u_core` | 207 (86) | 200 (86) |
+| &nbsp;&nbsp;&nbsp;└ `booth_r4_ppgen:u_pp` | 68 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `wallace_tree_pipe:u_tree` (level 1: 6 → 4 rows) | 114 (47) | 114 (47) |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `csa:g_level.g_csa[0]`, `g_csa[1]` | 24, 17 | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `wallace_tree_pipe:g_level.u_next` (level 2: 4 → 3 rows) | 67 (38) | 67 (38) |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `csa:g_level.g_csa[0]` | 29 | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `wallace_tree_pipe:g_level.u_next` (level 3: 3 → 2 rows) | 29 (29) | 29 (29) |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `csa:g_level.g_csa[0]` | 27 | 0 |
+
+Unlike Architectures 3 and 4, `int_mult_top` adds no registers here: the pipelined core has its own input and output registers.
+
+**Register count check.** The code has 278 register bits: `a_r` + `b_r` (16), `rows_r` (6 rows × 16 = 96), tree-level registers (4, 3 and 2 rows × 16 = 64 + 48 + 32), `p` (16) and the valid shift register (6). Synthesis removed 78, leaving **200**, because many pipeline bits are constant or duplicated:
+
+- **Constant bits.** Booth row *i* is shifted left by 2*i*, so its low 2*i* bits are always 0. The correction row has only a few bits that can be non-zero, and with unsigned inputs the top Booth digit is never negative, so its correction bit is always 0.
+- **Duplicate bits.** Above the multiplicand's width, each row's bits are all copies of the same "negative" flag, so only one copy needs a register.
+
+The tree levels show this directly: they hold 47, 38 and 29 registers, against 64, 48 and 32 in the code.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **323.73 MHz** |
+| Restricted Fmax | 250.0 MHz (limited by the clock pin's maximum I/O toggle rate) |
+| Critical path delay (clock period at Fmax) | 3.089 ns |
+| Setup slack at the 5 ns target | +1.911 ns |
+| Latency | 6 cycles (input → Booth → 3 tree levels → final adder) |
+| **Latency (ns)** | **6 × 3.089 = 18.5 ns** |
+| **Throughput** | **323.7 multiplications/µs** (one per cycle) |
+| **Throughput per LE** | **1.56 multiplications/µs per LE** |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `mult_booth_wallace_pipe:g_pipe.u_core\|b_r[2]` |
+| To | `mult_booth_wallace_pipe:g_pipe.u_core\|rows_r[21]` |
+| Data delay | 3.021 ns |
+| Clock skew | −0.063 ns |
+| Number of logic levels | 2 |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 4 | 0.779 ns | 26 % |
+| IC (routing) | 3 | 2.043 ns | **68 %** |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 7 % |
+
+Among the 10 slowest paths, 7 are in the **Booth stage** (`a_r` / `b_r` → `rows_r`) and 3 are in the **final-adder stage** (last tree register `nxt_r` → `p[14]`, `p[15]`; data delay up to 2.593 ns). None are in the individual Wallace levels.
+
+**Interpretation.** Pipelining moved the critical path from the whole multiplier to its slowest single stage, the Booth partial-product generator. That stage has only 2 logic levels, but routing is 68 % of its delay: each multiplier bit drives the encoder and select logic of a whole Booth row, so it has a large fan-out and long wires. The final-adder stage is close behind, and the carry-save tree levels are the fastest stages. Balancing the stages, for example by duplicating the high-fan-out multiplier registers, would be the next way to raise Fmax.
+
+**Compared with Architecture 4 (8-bit).** Fmax is **1.68× higher** (192.94 → 323.73 MHz), so throughput is also 1.68× higher (192.9 → 323.7 multiplications/µs). Latency got worse, from 10.4 ns to 18.5 ns: there are 3× the cycles at 1.68× the clock speed. The price is 29 % more logic elements (160 → 207) and 5.9× the registers (34 → 200).
+
+**Compared with Architectures 1–3 (8-bit).** Latency (18.5 ns) is still lower than both sequential designs (25.8 and 21.1 ns), but higher than the non-pipelined parallel designs (12.0 and 10.4 ns). Throughput is the highest of all five designs. Throughput per LE is also the best: 1.56, against 1.08 (A1), 1.01 (A2), 1.04 (A3) and 1.21 (A4). Pipelining adds speed at a lower logic cost than adding more logic. On this board, the 250 MHz clock-pin limit would cap the 8-bit design's real throughput at 250 multiplications/µs.
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | Exhaustive: all 65,536 input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 6 cycles |
+| Simulated time | 873,715 ns |
+
+The simulated time is 40 ns (4 clock cycles) longer than for Architectures 3 and 4 at 8 bits (873,675 ns). That matches the 4 extra cycles of latency, with the same one-per-cycle throughput.
+
+ModelSim transcript:
+
+```
+# WIDTH=8 ARCH=4 : 65536 tests, 0 errors, latency=6 cycles -> PASS
+```
 
 ### 16-bit multiplication (`WIDTH = 16`)
 
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 772 | 22,320 | 3 % |
+| Total registers | 676 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 64 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 772 (0) | 676 (0) |
+| └ `mult_booth_wallace_pipe:g_pipe.u_core` | 772 (231) | 676 (232) |
+| &nbsp;&nbsp;&nbsp;└ `booth_r4_ppgen:u_pp` | 264 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `wallace_tree_pipe:u_tree` (level 1: 10 → 7 rows) | 451 (126) | 444 (129) |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `csa:g_level.g_csa[0]` … `g_csa[2]` | 40, 40, 35 | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `wallace_tree_pipe:g_level.u_next` (level 2: 7 → 5 rows) | 325 (103) | 315 (103) |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `csa:g_level.g_csa[0]`, `g_csa[1]` | 50, 39 | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `wallace_tree_pipe:g_level.u_next` (levels 3–5) | 222 (85) | 212 (86) |
+
+**Register count check.** The code has 1,064 register bits: `a_r` + `b_r` (32), `rows_r` (10 rows × 32 = 320), tree-level registers (7, 5, 4, 3 and 2 rows × 32 = 672), `p` (32) and the valid shift register (8). Synthesis removed 388 constant or duplicated bits, as at 8 bits (see the 8-bit note), leaving **676**.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **286.86 MHz** |
+| Restricted Fmax | 250.0 MHz (limited by the clock pin's maximum I/O toggle rate) |
+| Critical path delay (clock period at Fmax) | 3.486 ns |
+| Setup slack at the 5 ns target | +1.514 ns |
+| Latency | 8 cycles (input → Booth → 5 tree levels → final adder) |
+| **Latency (ns)** | **8 × 3.486 = 27.9 ns** |
+| **Throughput** | **286.9 multiplications/µs** (one per cycle) |
+| **Throughput per LE** | **0.37 multiplications/µs per LE** |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `...g_level.u_next\|g_level.nxt_r[5]` (last tree-level register) |
+| To | `mult_booth_wallace_pipe:g_pipe.u_core\|p[31]` |
+| Data delay | 3.420 ns |
+| Clock skew | −0.061 ns |
+| Number of logic levels | 1 |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 29 | 2.284 ns | 67 % |
+| IC (routing) | 28 | 0.937 ns | 27 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 6 % |
+
+Among the 10 slowest paths, 7 are in the **final-adder stage** (`nxt_r` → `p[29]`–`p[31]`) and 3 are in the **Booth stage** (`b_r[7]` → `rows_r[139]`–`rows_r[144]`).
+
+**Interpretation.** The critical stage moved from the Booth generator (at 8 bits) to the final adder, which is now 32 bits long; its carry chain makes up 67 % of the path. The Booth stage is almost exactly as slow: its slowest path has a slack of 1.527 ns, against 1.514 ns. The pipeline is therefore well balanced at this width, and raising Fmax further would require splitting both stages.
+
+**Compared with 8-bit.** Fmax fell only 11 % (323.73 → 286.86 MHz), while latency rose from 6 to 8 cycles (18.5 → 27.9 ns).
+
+**Compared with Architecture 4 (16-bit).** Fmax is **2.17× higher** (132.49 → 286.86 MHz; 1.68× at 8 bits), and so is throughput (132.5 → 286.9 multiplications/µs). Latency rose 85 % (15.1 → 27.9 ns). The cost is 21 % more logic elements (639 → 772) and 10.2× the registers (66 → 676).
+
+**Compared with Architectures 1–3 (16-bit).** Latency (27.9 ns) is still lower than both sequential designs (56.2 and 40.8 ns). Throughput is the highest of all designs, and so is throughput per LE: 0.37, against 0.30 (A1), 0.29 (A2), 0.12 (A3) and 0.21 (A4).
+
+**Note: automatic shift-register replacement.** With Quartus's default setting (**Auto Shift Register Replacement = On**), synthesis found a chain of pipeline registers carrying a passed-through Wallace row unchanged across several stages, and replaced it with a RAM-based shift register (`altshift_taps`, 20 memory bits in 1 M9K block). The RAM became the critical path, because of its slower clock-to-output (0.255 ns against 0.199 ns) and a larger clock skew (−0.345 ns against about −0.06 ns). Turning the feature off (`set_global_assignment -name AUTO_SHIFT_REGISTER_RECOGNITION OFF`) removed the RAM and raised Fmax by 7 %, for 37 more logic elements and 39 more registers. The results above use the setting **Off**.
+
+| 16-bit | Replacement On (default) | Replacement Off (used) |
+|---|---|---|
+| Logic elements | 735 | 772 |
+| Registers | 637 | 676 |
+| Memory bits | 20 (1 M9K) | 0 |
+| Fmax | 267.67 MHz | **286.86 MHz** |
+| Critical path | RAM block → `p[30]` (skew −0.345 ns) | `nxt_r[5]` → `p[31]` (skew −0.061 ns) |
+| Latency | 29.9 ns | **27.9 ns** |
+
+At 8 bits no row was passed through more than one level, so there was no register chain to replace and the setting has no effect.
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 8 cycles |
+| Simulated time | 27,035 ns |
+
+The simulated time is 60 ns (6 cycles) longer than for Architectures 3 and 4 at 16 bits (26,975 ns), matching the 6 extra cycles of latency.
+
+ModelSim transcript:
+
+```
+# WIDTH=16 ARCH=4 : 2012 tests, 0 errors, latency=8 cycles -> PASS
+```
+
 ### 32-bit multiplication (`WIDTH = 32`)
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 2,739 | 22,320 | 12 % |
+| Total registers | 2,281 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 128 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 2,739 (0) | 2,281 (0) |
+| └ `mult_booth_wallace_pipe:g_pipe.u_core` | 2,739 (716) | 2,281 (713) |
+| &nbsp;&nbsp;&nbsp;└ `booth_r4_ppgen:u_pp` | 1,040 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `wallace_tree_pipe:u_tree` (level 1: 18 → 12 rows, 6 CSAs) | 1,591 (451) | 1,568 (451) |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `wallace_tree_pipe:g_level.u_next` (level 2: 12 → 8 rows, 4 CSAs) | 1,140 (331) | 1,117 (336) |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `wallace_tree_pipe:g_level.u_next` (levels 3–6) | 807 (275) | 781 (278) |
+
+**Register count check.** The code has 3,529 register bits: `a_r` + `b_r` (64), `rows_r` (18 rows × 64 = 1,152), tree-level registers (12, 8, 6, 4, 3 and 2 rows × 64 = 2,240), `p` (64) and the valid shift register (9). Synthesis removed 1,248 constant or duplicated bits (see the 8-bit note), leaving **2,281**.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **197.78 MHz** |
+| Restricted Fmax | 197.78 MHz (below the 250 MHz clock-pin limit, so limited by the logic) |
+| Critical path delay (clock period at Fmax) | 5.056 ns |
+| Setup slack at the 5 ns target | −0.056 ns (target missed by 56 ps) |
+| Latency | 9 cycles (input → Booth → 6 tree levels → final adder) |
+| **Latency (ns)** | **9 × 5.056 = 45.5 ns** |
+| **Throughput** | **197.8 multiplications/µs** (one per cycle) |
+| **Throughput per LE** | **0.072 multiplications/µs per LE** |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `...g_level.u_next\|g_level.nxt_r[66]` (last tree-level register) |
+| To | `mult_booth_wallace_pipe:g_pipe.u_core\|p[63]` |
+| Data delay | 4.993 ns |
+| Clock skew | −0.058 ns |
+| Number of logic levels | 1 |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 64 | 4.414 ns | **88 %** |
+| IC (routing) | 63 | 0.380 ns | 8 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 4 % |
+
+All 10 slowest paths are in the **final-adder stage**: last tree-level registers (`nxt_r`) → `p[63]`. The Booth stage no longer appears.
+
+**Interpretation.** The final adder is now 64 bits long and is clearly the slowest stage. Its path is a single logic level, almost entirely the dedicated carry chain (88 % cell delay, only 8 % routing). Every other stage holds only one carry-save level or the Booth generator and is much faster, so the pipeline is no longer balanced. The next improvement would be to split the final adder across two pipeline stages, for example adding the lower and upper halves in successive cycles.
+
+**Compared with 16-bit.** Fmax fell 31 % (286.86 → 197.78 MHz), much more than the 11 % from 8 to 16 bits, because the final adder doubled in length (32 → 64 bits) and now sets the clock period alone.
+
+**Compared with Architecture 4 (32-bit).** Fmax is **2.00× higher** (98.91 → 197.78 MHz), and so is throughput (98.9 → 197.8 multiplications/µs). Latency more than doubled (20.2 → 45.5 ns). The cost is 18 % more logic elements (2,317 → 2,739) and 17.5× the registers (130 → 2,281).
+
+**Compared with Architectures 1–3 (32-bit).** Latency (45.5 ns) is still lower than both sequential designs (144.0 and 82.3 ns), and throughput is the highest of all designs. But throughput per LE is now slightly lower than Architecture 2's:
+
+| 32-bit | A1 | A2 | A3 | A4 | A5 |
+|---|---|---|---|---|---|
+| Throughput per LE | 0.064 | **0.081** | 0.014 | 0.043 | 0.072 |
+
+A5's logic grows with WIDTH², while A2's grows linearly. From 32 bits on, the cheap sequential Booth design gives slightly more throughput per logic element, although A5 gives 16× its absolute throughput.
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 9 cycles |
+| Simulated time | 27,045 ns |
+
+The simulated time is 70 ns (7 cycles) longer than for Architectures 3 and 4 at 32 bits (26,975 ns), matching the 7 extra cycles of latency.
+
+ModelSim transcript:
+
+```
+# WIDTH=32 ARCH=4 : 2012 tests, 0 errors, latency=9 cycles -> PASS
+```
 
 ### 64-bit multiplication (`WIDTH = 64`)
 
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 10,031 | 22,320 | **45 %** |
+| Total registers | 8,082 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 256 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 10,031 (0) | 8,082 (0) |
+| └ `mult_booth_wallace_pipe:g_pipe.u_core` | 10,031 (1,453) | 8,082 (2,443) |
+| &nbsp;&nbsp;&nbsp;└ `booth_r4_ppgen:u_pp` | 4,128 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `wallace_tree_pipe:u_tree` (level 1: 34 → 23 rows, 11 CSAs of 131–136 cells) | 5,666 (1,543) | 5,639 (1,545) |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `wallace_tree_pipe:g_level.u_next` (levels 2–8) | 4,126 (1,120) | 4,094 (1,123) |
+
+**Register count check.** The code has 13,963 register bits: `a_r` + `b_r` (128), `rows_r` (34 rows × 128 = 4,352), tree-level registers (23, 16, 11, 8, 6, 4, 3 and 2 rows × 128 = 9,344), `p` (128) and the valid shift register (11). Synthesis removed 5,881 constant or duplicated bits (see the 8-bit note), leaving **8,082**. Registers are now 81 % of the logic-element count: many logic elements are used mainly to hold pipeline registers.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **117.84 MHz** |
+| Restricted Fmax | 117.84 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 8.486 ns |
+| Setup slack at the 5 ns target | −3.486 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 11 cycles (input → Booth → 8 tree levels → final adder) |
+| **Latency (ns)** | **11 × 8.486 = 93.3 ns** |
+| **Throughput** | **117.8 multiplications/µs** (one per cycle) |
+| **Throughput per LE** | **0.012 multiplications/µs per LE** |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `...g_level.u_next\|g_level.nxt_r[2]` (last tree-level register) |
+| To | `mult_booth_wallace_pipe:g_pipe.u_core\|p[127]` |
+| Data delay | 8.749 ns |
+| Clock skew | +0.268 ns |
+| Number of logic levels | 1 |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 128 | 8.126 ns | **93 %** |
+| IC (routing) | 127 | 0.424 ns | 5 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 2 % |
+
+All 10 slowest paths are in the **final-adder stage**: last tree-level registers (`nxt_r`) → `p[123]`–`p[127]`.
+
+**Interpretation.** The final adder is now 128 bits long, and its carry chain alone sets the clock period: 93 % of the path is carry-chain cell delay, about 63 ps per bit. All other stages are far faster.
+
+**Compared with 32-bit.** Fmax fell 40 % (197.78 → 117.84 MHz) as the final adder doubled in length (64 → 128 bits). Logic grew 3.66× (2,739 → 10,031) and registers 3.54× (2,281 → 8,082).
+
+**Compared with Architecture 4 (64-bit).** Fmax is **1.79× higher** (65.68 → 117.84 MHz), and so is throughput (65.7 → 117.8 multiplications/µs). Latency tripled (30.5 → 93.3 ns). The cost is 19 % more logic elements (8,454 → 10,031) and 31× the registers (258 → 8,082). The pipelining gain fell from 2.17× at 16 bits to 2.00× at 32 and 1.79× at 64, because the final adder, which is never split, is a growing share of Architecture 4's path: about 56 % of its 15.226 ns at 64 bits.
+
+**Compared with Architectures 1–3 (64-bit).** Latency (93.3 ns) is lower than both sequential designs (382.8 and 217.1 ns) and almost equal to the array's (93.7 ns), with 5.5× the array's throughput. Throughput is the highest of all designs. Throughput per LE, however, has fallen to third:
+
+| 64-bit | A1 | A2 | A3 | A4 | A5 |
+|---|---|---|---|---|---|
+| Throughput per LE | 0.013 | **0.017** | 0.002 | 0.008 | 0.012 |
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 11 cycles |
+| Simulated time | 27,065 ns |
+
+The simulated time is 90 ns (9 cycles) longer than for Architectures 3 and 4 at 64 bits (26,975 ns), matching the 9 extra cycles of latency.
+
+ModelSim transcript:
+
+```
+# WIDTH=64 ARCH=4 : 2012 tests, 0 errors, latency=11 cycles -> PASS
+```
+
 ### 128-bit multiplication (`WIDTH = 128`)
+
+**Result: does not fit on the EP4CE22F17C6.** Analysis & Synthesis succeeded, but the Fitter failed.
+
+#### Resources
+
+| Resource | Needed | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 38,154 | 22,320 | **171 %** |
+| Total registers | 30,089 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 512 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+**Register count check.** The code has 53,005 register bits: `a_r` + `b_r` (256), `rows_r` (66 rows × 256 = 16,896), tree-level registers (44, 30, 20, 14, 10, 7, 5, 4, 3 and 2 rows × 256 = 35,584), `p` (256) and the valid shift register (13). Synthesis removed 22,916 constant or duplicated bits (see the 8-bit note), leaving **30,089**.
+
+Fitter error:
+
+```
+Error (170011): Design contains 36175 blocks of type combinational node.  However, the device contains only 22320 blocks.
+Error (171000): Can't fit design in device
+```
+
+Logic grew 3.80× from 64 bits (10,031 → 38,154) and registers 3.72× (8,082 → 30,089). The design needs 17 % more logic elements than the non-pipelined Architecture 4 at 128 bits (32,716).
+
+#### Timing
+
+No timing results are available, because timing analysis requires a placed design.
+
+**Rough estimate (not measured).** From 32 bits on, the clock period has been set by the final adder alone, at about 63–69 ps per bit. At 128 bits that adder is 256 bits long, which suggests:
+
+| Metric | Estimated value |
+|---|---|
+| Clock period | ≈ 17 ns |
+| Fmax | ≈ 55–60 MHz |
+| Latency | ≈ 13 × 17 = 215–235 ns |
+| Throughput | ≈ 55–60 multiplications/µs |
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 13 cycles |
+| Simulated time | 27,085 ns |
+
+The simulated time is 110 ns (11 cycles) longer than for Architectures 3 and 4 at 128 bits (26,975 ns), matching the 11 extra cycles of latency.
+
+ModelSim transcript:
+
+```
+# WIDTH=128 ARCH=4 : 2012 tests, 0 errors, latency=13 cycles -> PASS
+```
+
+The design is functionally correct at 128 bits; it is simply too large for this device.
 
 ### Summary across widths
 
-| WIDTH | Logic elements | Registers | Memory bits | Emb. mult. | Fmax (MHz) | Latency (cycles) | Latency (ns) | Critical path | Simulation |
-|---|---|---|---|---|---|---|---|---|---|
-| 8 | 36 | 30 | 0 | 0 | 348.55 | 9 | 25.8 | `lo[0]` → `hi[7]` | PASS (65,536 / 65,536) |
-| 16 | 60 | 55 | 0 | 0 | 302.76 | 17 | 56.2 | `lo[0]` → `hi[15]` | PASS (2,012 / 2,012) |
-| 32 | 150 | 107 | 0 | 0 | 218.77 | 18 | 82.3 | `lo[0]` → `hi[32]` | PASS (2,012 / 2,012) |
-| 64 | 206 | 201 | 0 | 0 | 169.81 | 65 | 382.8 | `lo[0]` → `hi[63]` | PASS (2,012 / 2,012) |
-| 128 | 399 | 394 | 0 | 0 | 107.32 | 129 | 1,202.0 | `lo[0]` → `hi[122]` | PASS (2,012 / 2,012) |
+| WIDTH | Logic elements | Registers | Memory bits | Emb. mult. | Fmax (MHz) | Latency (cycles) | Latency (ns) | Throughput (mult/µs) | Throughput per LE | Critical path | Simulation |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 8 | 207 | 200 | 0 | 0 | 323.73 | 6 | 18.5 | 323.7 | 1.56 | `b_r[2]` → `rows_r[21]` (Booth stage) | PASS (65,536 / 65,536) |
+| 16 | 772 | 676 | 0 | 0 | 286.86 | 8 | 27.9 | 286.9 | 0.37 | `nxt_r[5]` → `p[31]` (final-adder stage) | PASS (2,012 / 2,012) |
+| 32 | 2,739 | 2,281 | 0 | 0 | 197.78 | 9 | 45.5 | 197.8 | 0.072 | `nxt_r[66]` → `p[63]` (final-adder stage) | PASS (2,012 / 2,012) |
+| 64 | 10,031 | 8,082 | 0 | 0 | 117.84 | 11 | 93.3 | 117.8 | 0.012 | `nxt_r[2]` → `p[127]` (final-adder stage) | PASS (2,012 / 2,012) |
+| 128 | 38,154 (171 %) | 30,089 | 0 | 0 | **does not fit** (est. ≈ 55–60) | 13 | est. ≈ 215–235 | est. ≈ 55–60 | – | – | PASS (2,012 / 2,012) |
+
+### Conclusions for the Pipelined Booth + Wallace Tree Multiplier
+
+**Pipelining roughly doubles the clock frequency, and with it the throughput.** Fmax was 1.68×, 2.17×, 2.00× and 1.79× that of Architecture 4 at 8, 16, 32 and 64 bits, and throughput rose by the same factors, since both designs accept a new multiplication every cycle. This gives the highest throughput of all designs at every width that fits: 323.7 multiplications/µs at 8 bits, and still 117.8 at 64 bits.
+
+**Latency is the price.** Latency is L + 3 cycles (6, 8, 9, 11 and 13), so it is 1.8–3.1× that of Architecture 4 in nanoseconds. It still beats both sequential designs at every width.
+
+**The critical stage moves from the Booth generator to the final adder.** At 8 bits the slowest stage was the Booth generator, limited by the routing of its high-fan-out multiplier bits (68 % routing). At 16 bits the Booth and final-adder stages were almost exactly balanced (slack 1.527 ns against 1.514 ns). From 32 bits on, the final adder alone sets the clock: one logic level that is almost entirely carry chain (88 % at 32 bits, 93 % at 64 bits). The adder is never split, which is why the pipelining gain fell from 2.17× to 1.79×. **Splitting the final adder across two or more stages** would be the next improvement.
+
+**Registers dominate the cost at large widths.** Pipeline registers grow with WIDTH², like the logic: 200 at 8 bits to 8,082 at 64 bits, and 81 % of the logic-element count at 64 bits. Synthesis removed 28–43 % of the coded register bits as constant or duplicated (shifted-away low bits of the Booth rows, and repeated sign bits). Logic elements are 1.2–1.3× those of Architecture 4.
+
+**Throughput per LE crosses over at 32 bits.** It is the best of all designs at 8 and 16 bits (1.56 and 0.37), but from 32 bits on the sequential Booth design (Architecture 2), with linear logic growth, gives more throughput per logic element.
+
+**Synthesis setting.** With Quartus's default Auto Shift Register Replacement, chains of pipeline registers carrying passed-through Wallace rows were mapped to a RAM block (`altshift_taps`). At 16 bits this cost about 7 % of Fmax, because of the RAM's slower clock-to-output and larger clock skew. The feature was turned off for these measurements (see the 16-bit note).
+
+**Overall.** The best choice when **throughput** matters most. Latency is higher than Architecture 4's, and at 128 bits it does not fit on this device.
+
+## Comparison of Architectures 1–5
+
+**Latency (ns)**
+
+| WIDTH | A1 Shift-and-add | A2 Radix-4 Booth | A3 CSA array | A4 Booth + Wallace | A5 Pipelined B + W |
+|---|---|---|---|---|---|
+| 8 | 25.8 | 21.1 | 12.0 | **10.4** | 18.5 |
+| 16 | 56.2 | 40.8 | 24.3 | **15.1** | 27.9 |
+| 32 | 144.0 | 82.3 | 47.4 | **20.2** | 45.5 |
+| 64 | 382.8 | 217.1 | 93.7 | **30.5** | 93.3 |
+| 128 | 1,202.0 | **674.5** | does not fit (est. ≈ 188) | does not fit (est. ≈ 45–50) | does not fit (est. ≈ 215–235) |
+
+**Throughput (multiplications/µs)**
+
+| WIDTH | A1 | A2 | A3 | A4 | A5 |
+|---|---|---|---|---|---|
+| 8 | 38.7 | 47.4 | 167.1 | 192.9 | **323.7** |
+| 16 | 17.8 | 24.5 | 82.5 | 132.5 | **286.9** |
+| 32 | 6.9 | 12.2 | 42.2 | 98.9 | **197.8** |
+| 64 | 2.6 | 4.6 | 21.3 | 65.7 | **117.8** |
+| 128 | 0.83 | **1.48** | does not fit | does not fit | does not fit |
+
+**Logic elements**
+
+| WIDTH | A1 | A2 | A3 | A4 | A5 |
+|---|---|---|---|---|---|
+| 8 | **36** | 47 | 160 | 160 | 207 |
+| 16 | **60** | 85 | 700 | 639 | 772 |
+| 32 | **109** | 150 | 2,951 | 2,317 | 2,739 |
+| 64 | **206** | 273 | 12,021 | 8,454 | 10,031 |
+| 128 | **399** | 535 | 48,777 (does not fit) | 32,716 (does not fit) | 38,154 (does not fit) |
+
+**Registers**
+
+| WIDTH | A1 | A2 | A3 | A4 | A5 |
+|---|---|---|---|---|---|
+| 8 | **30** | 33 | 34 | 34 | 200 |
+| 16 | **55** | 58 | 66 | 66 | 676 |
+| 32 | **104** | 107 | 130 | 130 | 2,281 |
+| 64 | **201** | 204 | 258 | 258 | 8,082 |
+| 128 | **394** | 397 | 514 | 514 | 30,089 |
+
+**Area × latency (LE·ns, lower is better)**
+
+| WIDTH | A1 | A2 | A3 | A4 | A5 |
+|---|---|---|---|---|---|
+| 8 | **929** | 992 | 1,920 | 1,664 | 3,830 |
+| 16 | **3,372** | 3,468 | 17,010 | 9,649 | 21,539 |
+| 32 | 15,696 | **12,345** | 139,877 | 46,803 | 124,625 |
+| 64 | 78,857 | **59,268** | 1,126,368 | 257,847 | 935,892 |
+| 128 | 479,598 | **360,858** | – | – | – |
+
+**Throughput per LE (multiplications/µs per LE, higher is better)**
+
+| WIDTH | A1 | A2 | A3 | A4 | A5 |
+|---|---|---|---|---|---|
+| 8 | 1.08 | 1.01 | 1.04 | 1.21 | **1.56** |
+| 16 | 0.30 | 0.29 | 0.12 | 0.21 | **0.37** |
+| 32 | 0.064 | **0.081** | 0.014 | 0.043 | 0.072 |
+| 64 | 0.013 | **0.017** | 0.002 | 0.008 | 0.012 |
+| 128 | 0.0021 | **0.0028** | – | – | – |
+
+**Findings**
+
+- **Lowest latency:** Architecture 4 at every width that fits (8–64 bits).
+- **Highest throughput:** Architecture 5 at every width that fits (8–64 bits).
+- **Lowest cost:** Architecture 1 at every width, with linear growth in logic and registers.
+- **Most efficient by area × latency:** Architecture 1 at 8 and 16 bits; Architecture 2 from 32 bits on.
+- **Most efficient by throughput per LE:** Architecture 5 at 8 and 16 bits; Architecture 2 from 32 bits on.
+- **At 128 bits on this device,** only the sequential designs fit, and Architecture 2 is the faster of the two.
+- **What limits each design's clock:** one carry chain on the dedicated carry logic (A1, A2); WIDTH rows of LUT-based adders over general routing (A3); the Booth encoder plus about log(WIDTH) tree levels plus a 2 × WIDTH-bit final adder (A4); the slowest pipeline stage, which is the final adder from 32 bits on (A5).
+
+**Choosing an architecture**
+
+| Goal | 8–16 bits | 32–64 bits | 128 bits (this device) |
+|---|---|---|---|
+| Lowest latency | A4 | A4 | A2 |
+| Highest throughput | A5 | A5 | A2 |
+| Lowest logic cost | A1 | A1 | A1 |
+| Best balance | A1 | A2 | A2 |
 
 ---
 
-## Architecture 6: Sequential Radix-4 Booth Multiplier
+## Architecture 6: Karatsuba Multiplier (recursive decomposition, combinational)
+
+`ARCH = 5` · `BASE = 16` · files `mult_karatsuba.v`, plus the Architecture 4 files for the leaf multipliers
+
+A divide-and-conquer multiplier. Each operand is split into a high and a low half, a = a1·2ᴴ + a0 and b = b1·2ᴴ + b0. The product is then built from **three** half-size multiplications instead of four:
+
+- z2 = a1 · b1
+- z0 = a0 · b0
+- z1 = (a1 + a0)(b1 + b0) − z2 − z0
+- a·b = z2·2²ᴴ + z1·2ᴴ + z0
+
+The module calls itself on each half until the operands are narrower than 2 × BASE = 32 bits. These smallest **leaf** multiplications use the Booth + Wallace multiplier (Architecture 4). Like Architectures 3 and 4, the core is combinational: `int_mult_top` registers its inputs and output, the latency is 2 cycles, and a new multiplication can start every cycle.
+
+| WIDTH | Recursion levels | Leaf multipliers |
+|---|---|---|
+| 8 | 0 | 1 × 8-bit (identical to Architecture 4) |
+| 16 | 0 | 1 × 16-bit (identical to Architecture 4) |
+| 32 | 1 | 3 (16, 16 and 17 bits) |
+| 64 | 2 | 9 |
+| 128 | 3 | 27 |
+
+The saving in multiplier logic is 3/4 per level (about 56 % of Architecture 4's multiplier logic remains at 64 bits, and about 42 % at 128 bits). It is offset by the extra pre-adders (a1 + a0, b1 + b0), the two subtractions for z1, and the final shifted additions at every level, all of which also lengthen the critical path.
+
+### 8-bit multiplication (`WIDTH = 8`)
+
+**Identical to Architecture 4.** At 8 bits, WIDTH < 2 × BASE, so the Karatsuba module performs no split and passes the operands to a single Booth + Wallace leaf multiplier. Quartus produced exactly the same circuit as Architecture 4, and every result matches.
+
+| Metric | Architecture 6 | Architecture 4 |
+|---|---|---|
+| Total logic elements | 160 | 160 |
+| Total registers | 34 | 34 |
+| Total memory bits | 0 | 0 |
+| Embedded multiplier 9-bit elements | **0** | 0 |
+| **Fmax** | **192.94 MHz** | 192.94 MHz |
+| Latency | 2 cycles, **10.4 ns** | 2 cycles, 10.4 ns |
+| Throughput | **192.9 multiplications/µs** | 192.9 multiplications/µs |
+| Critical path | `g_comb.b_r[4]` → `g_comb.p_r[15]` | same |
+| Data delay | 5.469 ns (skew +0.291 ns, 6 logic levels) | same |
+| Delay split | Cell 2.545 ns (47 %), IC 2.725 ns (50 %), uTco 0.199 ns (4 %) | same |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 160 (34) | 34 (34) |
+| └ `mult_karatsuba:g_comb.g_kara.u_core` | 143 (0) | 0 (0) |
+| &nbsp;&nbsp;&nbsp;└ `mult_booth_wallace:g_leaf.u_leaf` | 143 (0) | 0 (0) |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `booth_r4_ppgen:u_pp` | 57 | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `wallace_tree:u_tree` (3 levels: 19 + 13, 25, 29) | 86 | 0 |
+
+The `mult_karatsuba` level contains only the leaf (`g_leaf`): no pre-adders, subtractors or recombination logic, confirming that no split took place.
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | Exhaustive: all 65,536 input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 2 cycles |
+| Simulated time | 873,675 ns (same as Architecture 4) |
+
+ModelSim transcript:
+
+```
+# WIDTH=8 ARCH=5 : 65536 tests, 0 errors, latency=2 cycles -> PASS
+```
 
 ### 16-bit multiplication (`WIDTH = 16`)
 
+**Identical to Architecture 4.** At 16 bits, WIDTH < 2 × BASE, so no split takes place and a single Booth + Wallace leaf does the whole multiplication.
+
+| Metric | Architecture 6 | Architecture 4 |
+|---|---|---|
+| Total logic elements | 639 | 639 |
+| Total registers | 66 | 66 |
+| Total memory bits | 0 | 0 |
+| Embedded multiplier 9-bit elements | **0** | 0 |
+| **Fmax** | **132.49 MHz** | 132.49 MHz |
+| Latency | 2 cycles, **15.1 ns** | 2 cycles, 15.1 ns |
+| Throughput | **132.5 multiplications/µs** | 132.5 multiplications/µs |
+| Critical path | `g_comb.b_r[9]` → `g_comb.p_r[31]` | same |
+| Data delay | 7.825 ns (skew +0.282 ns, 7 logic levels) | same |
+| Delay split | Cell 3.241 ns (41 %), IC 4.385 ns (56 %), uTco 0.199 ns (3 %) | same |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 639 (65) | 66 (66) |
+| └ `mult_karatsuba:g_comb.g_kara.u_core` | 603 (0) | 0 (0) |
+| &nbsp;&nbsp;&nbsp;└ `mult_booth_wallace:g_leaf.u_leaf` | 603 (0) | 0 (0) |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `booth_r4_ppgen:u_pp` | 248 | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `wallace_tree:u_tree` (5 levels: 34 + 40 + 31, 43 + 38, 47, 43, 79) | 355 | 0 |
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 2 cycles |
+| Simulated time | 26,975 ns (same as Architecture 4) |
+
+ModelSim transcript:
+
+```
+# WIDTH=16 ARCH=5 : 2012 tests, 0 errors, latency=2 cycles -> PASS
+```
+
 ### 32-bit multiplication (`WIDTH = 32`)
+
+**First recursion level: one split into three leaf multipliers.**
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 2,126 | 22,320 | 10 % |
+| Total registers | 130 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 128 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 2,126 (81) | 130 (130) |
+| └ `mult_karatsuba:g_comb.g_kara.u_core` | 2,076 (**137**) | 0 (0) |
+| &nbsp;&nbsp;&nbsp;└ `mult_karatsuba:g_split.u_z0` (a0 × b0, 16 × 16) | 621 | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `mult_booth_wallace:g_leaf.u_leaf` | 621 (31) | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `booth_r4_ppgen:u_pp`, `wallace_tree:u_tree` | 238, 352 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `mult_karatsuba:g_split.u_z2` (a1 × b1, 16 × 16) | 621 | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `mult_booth_wallace:g_leaf.u_leaf` | 621 (31) | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `booth_r4_ppgen:u_pp`, `wallace_tree:u_tree` | 238, 352 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `mult_karatsuba:g_split.u_zm` ((a1 + a0) × (b1 + b0), 17 × 17) | 697 | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `mult_booth_wallace:g_leaf.u_leaf` | 697 (33) | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `booth_r4_ppgen:u_pp`, `wallace_tree:u_tree` | 264, 400 | 0 |
+
+**Register count check.** All 130 registers are in `int_mult_top`: `a_r` (32) + `b_r` (32) + `p_r` (64) + `v1` + `v2` (2). The core has no registers.
+
+**Structure check.** The three leaf multipliers make up 1,939 of the core's 2,076 logic cells (93 %). Karatsuba's own logic (the pre-adders a1 + a0 and b1 + b0, the subtractions for z1, and the recombination) needs only 137 cells. In the recombination a·b = z2·2³² + z1·2¹⁶ + z0, the terms z2·2³² and z0 do not overlap (z0 is 32 bits wide), so they are simply placed side by side and only z1 needs an adder. Each leaf's final adder now appears in the leaf's own logic count (31 and 33 cells), because its output feeds further logic rather than a register.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **59.27 MHz** |
+| Restricted Fmax | 59.27 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 16.872 ns |
+| Setup slack at the 5 ns target | −11.872 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 2 cycles (input register → output register) |
+| **Latency (ns)** | **2 × 16.872 = 33.7 ns** |
+| **Throughput** | **59.3 multiplications/µs** (one per cycle) |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `g_comb.b_r[2]` (input register in `int_mult_top`) |
+| To | `g_comb.p_r[62]` (output register in `int_mult_top`) |
+| Data delay | 17.141 ns |
+| Clock skew | +0.274 ns |
+| Number of logic levels | **13** |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 47 | 8.396 ns | 49 % |
+| IC (routing) | 46 | 8.546 ns | 50 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 1 % |
+
+All 10 slowest paths start at `b_r[2]` and end in `p_r[62]` or `p_r[63]`.
+
+**Interpretation.** `b_r[2]` belongs to the low half b0. The path goes through the pre-adder b1 + b0 (a 17-bit carry chain), into the 17 × 17 leaf multiplier (`u_zm`), through the two subtractions z1 = zm − z2 − z0, and through the final addition of z1 into the top product bits. That is 13 logic levels, against 9 for Architecture 4. A 16-bit Booth + Wallace leaf on its own has a clock period of about 7.5 ns, so roughly 9.3 ns of this path is the extra adders Karatsuba puts in series around the leaf. These are all carry-propagate adders, exactly the kind of adder the Wallace tree was designed to keep off the critical path.
+
+**Compared with Architecture 4 (32-bit).** Karatsuba uses **8 % fewer logic elements** (2,317 → 2,126), but Fmax is 40 % lower (98.91 → 59.27 MHz), so latency is 67 % higher (20.2 → 33.7 ns). Its area × latency (71,646 LE·ns) is 53 % worse than Architecture 4's (46,803). With one level of recursion, the saving of one multiplication in four is mostly offset by the extra adders, and the speed cost is large.
+
+**Compared with Architectures 1–3 and 5 (32-bit).** Latency (33.7 ns) is lower than the sequential designs (144.0 and 82.3 ns) and the array (47.4 ns), and similar to the pipelined design (45.5 ns). It uses less logic than the array (2,951) and the pipelined design (2,739).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 2 cycles |
+| Simulated time | 26,975 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=32 ARCH=5 : 2012 tests, 0 errors, latency=2 cycles -> PASS
+```
 
 ### 64-bit multiplication (`WIDTH = 64`)
 
+**Two recursion levels: 9 leaf multipliers.**
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 6,901 | 22,320 | 31 % |
+| Total registers | 258 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 256 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 6,901 (171) | 258 (258) |
+| └ `mult_karatsuba:g_comb.g_kara.u_core` (64 × 64) | 6,794 (**265**) | 0 (0) |
+| &nbsp;&nbsp;&nbsp;└ `u_z0` (32 × 32) | 2,125 (**185**) | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ leaves `u_z0`, `u_z2`, `u_zm` (16 × 16, 16 × 16, 17 × 17) | 622, 621, 697 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `u_z2` (32 × 32) | 2,093 (**185**) | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ leaves `u_z0`, `u_z2`, `u_zm` (16 × 16, 16 × 16, 17 × 17) | 621, 621, 666 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `u_zm` (33 × 33) | 2,311 (**195**) | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ leaves `u_z0`, `u_z2`, `u_zm` (16 × 16, 17 × 17, 18 × 18) | 621, 674, 821 | 0 |
+
+**Register count check.** All 258 registers are in `int_mult_top`: `a_r` (64) + `b_r` (64) + `p_r` (128) + `v1` + `v2` (2). The core has no registers.
+
+**Structure check.** The 64-bit multiplication is split into three 32/33-bit Karatsuba multiplications, each of which is split again into three 16–18-bit Booth + Wallace leaves. The 33 × 33 block (`u_zm`) splits unevenly (16 + 17 bits), so its leaves are 16, 17 and 18 bits wide. The nine leaves total 5,964 logic cells (88 % of the core); the Karatsuba adders at both levels total 830 cells (12 %: 265 at the top level and 185, 185 and 195 in the three 32/33-bit blocks), up from 7 % at 32 bits.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **37.47 MHz** |
+| Restricted Fmax | 37.47 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 26.691 ns |
+| Setup slack at the 5 ns target | −21.691 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 2 cycles (input register → output register) |
+| **Latency (ns)** | **2 × 26.691 = 53.4 ns** |
+| **Throughput** | **37.5 multiplications/µs** (one per cycle) |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `g_comb.b_r[33]` (input register in `int_mult_top`) |
+| To | `g_comb.p_r[127]` (output register in `int_mult_top`) |
+| Data delay | 26.953 ns |
+| Clock skew | +0.267 ns |
+| Number of logic levels | **18** |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 103 | 15.441 ns | 57 % |
+| IC (routing) | 102 | 11.313 ns | 42 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 1 % |
+
+All 10 slowest paths start at `b_r[33]` and end in `p_r[127]`.
+
+**Interpretation.** `b_r[33]` belongs to the upper half b1. The path goes through the top-level pre-adder b1 + b0, then through the 33 × 33 block (`u_zm`): its own pre-adder, its 18 × 18 leaf, its two subtractions and its recombination. It then goes through the top-level subtractions and recombination into `p_r[127]`. The *pre-adder → multiply → subtract → recombine* chain therefore appears twice, once per recursion level, for 18 logic levels.
+
+**Compared with 32-bit.** The clock period grew by 9.8 ns (16.872 → 26.691 ns). That is close to the 9.3 ns the first recursion level added on top of a 16-bit leaf, so each recursion level costs about 10 ns:
+
+| Recursion levels | Clock period |
+|---|---|
+| 0 (16-bit leaf) | 7.5 ns |
+| 1 (32-bit) | 16.9 ns |
+| 2 (64-bit) | 26.7 ns |
+
+**Compared with Architecture 4 (64-bit).** Karatsuba uses **18 % fewer logic elements** (8,454 → 6,901), against 8 % at 32 bits: the saving of one multiplication in four compounds with each level. But Fmax is 43 % lower (65.68 → 37.47 MHz), so latency is 75 % higher (30.5 → 53.4 ns). The area × latency product (368,513 LE·ns) is 43 % worse than Architecture 4's (257,847).
+
+**Compared with Architectures 1–3 and 5 (64-bit).** Latency (53.4 ns) is well below the sequential designs (382.8 and 217.1 ns), the array (93.7 ns) and the pipelined design (93.3 ns). It uses 43 % less logic than the array (12,021) and 31 % less than the pipelined design (10,031). Its throughput (37.5 multiplications/µs) is about a third of the pipelined design's (117.8).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 2 cycles |
+| Simulated time | 26,975 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=64 ARCH=5 : 2012 tests, 0 errors, latency=2 cycles -> PASS
+```
+
 ### 128-bit multiplication (`WIDTH = 128`)
+
+**Three recursion levels: 27 leaf multipliers. The design fits, at 96 % of the device: the only parallel design that fits at 128 bits.**
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 21,386 | 22,320 | **96 %** |
+| Total registers | 514 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 512 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 21,386 (304) | 514 (514) |
+| └ `mult_karatsuba:g_comb.g_kara.u_core` (128 × 128) | 21,152 (**521**) | 0 (0) |
+| &nbsp;&nbsp;&nbsp;└ `u_z0` (64 × 64) | 6,812 (**361**) | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `u_z0`, `u_z2`, `u_zm` (32/33-bit blocks) | 2,096 (185), 2,093 (185), 2,262 (195) | 0 |
+| &nbsp;&nbsp;&nbsp;└ `u_z2` (64 × 64) | 6,794 (**361**) | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `u_z0`, `u_z2`, `u_zm` (32/33-bit blocks) | 2,093 (185), 2,093 (185), 2,247 (195) | 0 |
+| &nbsp;&nbsp;&nbsp;└ `u_zm` (65 × 65) | 7,025 (**371**) | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `u_z0`, `u_z2`, `u_zm` (32/33/34-bit blocks) | 2,093 (185), 2,257 (195), 2,304 (196) | 0 |
+
+**Register count check.** All 514 registers are in `int_mult_top`: `a_r` (128) + `b_r` (128) + `p_r` (256) + `v1` + `v2` (2). The core has no registers.
+
+**Structure check.** Three recursion levels: one 128-bit split into three 64/65-bit blocks, nine 32–34-bit blocks, and 27 Booth + Wallace leaves of 16–19 bits. The Karatsuba adders total 3,320 logic cells: 521 at the top level, 1,093 in the three 64/65-bit blocks, and 1,706 in the nine 32–34-bit blocks. They are 16 % of the core (7 % at 32 bits, 12 % at 64 bits); the 27 leaves make up the remaining 17,832 cells (84 %).
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **23.58 MHz** |
+| Restricted Fmax | 23.58 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 42.406 ns |
+| Setup slack at the 5 ns target | −37.406 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 2 cycles (input register → output register) |
+| **Latency (ns)** | **2 × 42.406 = 84.8 ns** |
+| **Throughput** | **23.6 multiplications/µs** (one per cycle) |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `g_comb.a_r[69]` (input register in `int_mult_top`) |
+| To | `g_comb.p_r[255]` (output register in `int_mult_top`) |
+| Data delay | 42.678 ns |
+| Clock skew | +0.277 ns |
+| Number of logic levels | **23** |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 207 | 24.494 ns | 57 % |
+| IC (routing) | 206 | 17.985 ns | 42 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | < 1 % |
+
+All 10 slowest paths start at `a_r[69]` and end in `p_r[255]`.
+
+**Interpretation.** `a_r[69]` belongs to the upper half a1. The path passes through the *pre-adder → multiply → subtract → recombine* chain three times, once per recursion level, for 23 logic levels. Each recursion level added to the clock period:
+
+| Recursion levels | Clock period | Added by this level |
+|---|---|---|
+| 0 (16-bit leaf) | 7.5 ns | – |
+| 1 (32-bit) | 16.9 ns | 9.3 ns |
+| 2 (64-bit) | 26.7 ns | 9.8 ns |
+| 3 (128-bit) | 42.4 ns | **15.7 ns** |
+
+The third level cost more because its adders are the widest (128–256 bits, with longer carry chains), and because at 96 % utilization routing is harder: the longest single routing hop rose to 1.882 ns.
+
+**Compared with Architecture 4 (128-bit).** Architecture 4 needed 32,716 logic elements (147 %) and did not fit. Karatsuba needs **35 % less** (21,386), which brings it within the device. The logic saving grew with every recursion level: 8 % at 32 bits, 18 % at 64 bits, 35 % at 128 bits.
+
+**Compared with Architecture 2, the fastest design that fits at 128 bits up to now.** Latency is **84.8 ns against 674.5 ns: 8× faster**. Throughput is 23.6 against 1.48 multiplications/µs (16×). The cost is 40× the logic (21,386 against 535 logic elements), and an area × latency product about 5× worse (1,813,533 against 360,858 LE·ns).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 2 cycles |
+| Simulated time | 26,975 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=128 ARCH=5 : 2012 tests, 0 errors, latency=2 cycles -> PASS
+```
 
 ### Summary across widths
 
-| WIDTH | Logic elements | Registers | Memory bits | Emb. mult. | Fmax (MHz) | Latency (cycles) | Latency (ns) | Critical path | Simulation |
-|---|---|---|---|---|---|---|---|---|---|
-| 8 | 36 | 30 | 0 | 0 | 348.55 | 9 | 25.8 | `lo[0]` → `hi[7]` | PASS (65,536 / 65,536) |
-| 16 | 60 | 55 | 0 | 0 | 302.76 | 17 | 56.2 | `lo[0]` → `hi[15]` | PASS (2,012 / 2,012) |
-| 32 | 150 | 107 | 0 | 0 | 218.77 | 18 | 82.3 | `lo[0]` → `hi[32]` | PASS (2,012 / 2,012) |
-| 64 | 206 | 201 | 0 | 0 | 169.81 | 65 | 382.8 | `lo[0]` → `hi[63]` | PASS (2,012 / 2,012) |
-| 128 | 399 | 394 | 0 | 0 | 107.32 | 129 | 1,202.0 | `lo[0]` → `hi[122]` | PASS (2,012 / 2,012) |
+| WIDTH | Logic elements | Registers | Memory bits | Emb. mult. | Fmax (MHz) | Latency (cycles) | Latency (ns) | Throughput (mult/µs) | Critical path | Simulation |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 8 | 160 | 34 | 0 | 0 | 192.94 | 2 | 10.4 | 192.9 | `b_r[4]` → `p_r[15]` (identical to A4) | PASS (65,536 / 65,536) |
+| 16 | 639 | 66 | 0 | 0 | 132.49 | 2 | 15.1 | 132.5 | `b_r[9]` → `p_r[31]` (identical to A4) | PASS (2,012 / 2,012) |
+| 32 | 2,126 | 130 | 0 | 0 | 59.27 | 2 | 33.7 | 59.3 | `b_r[2]` → `p_r[62]` (1 recursion level) | PASS (2,012 / 2,012) |
+| 64 | 6,901 | 258 | 0 | 0 | 37.47 | 2 | 53.4 | 37.5 | `b_r[33]` → `p_r[127]` (2 recursion levels) | PASS (2,012 / 2,012) |
+| 128 | 21,386 (96 %) | 514 | 0 | 0 | 23.58 | 2 | 84.8 | 23.6 | `a_r[69]` → `p_r[255]` (3 recursion levels) | PASS (2,012 / 2,012) |
+
+### Conclusions for the Karatsuba Multiplier
+
+**Below 32 bits it is Architecture 4.** With `BASE = 16`, no split takes place at 8 and 16 bits, and the results are identical to Architecture 4 in every respect.
+
+**The logic saving compounds with each recursion level.** Replacing four half-size multiplications with three saved 8 %, 18 % and 35 % of the logic against Architecture 4 at 32, 64 and 128 bits. The Karatsuba adders (pre-adders, subtractions and recombination) grow from 7 % to 16 % of the core, but never cancel the saving. At 128 bits the saving makes the difference between not fitting (Architecture 4, 147 %) and fitting (96 %).
+
+**Every recursion level puts carry-propagate adders back on the critical path.** Each level adds a *pre-adder → multiply → subtract → recombine* chain in series, costing about 9–10 ns at the first two levels and 15.7 ns at the third. The path grows to 23 logic levels at 128 bits, and Fmax falls 40–43 % below Architecture 4's at 32 and 64 bits. The Wallace tree keeps carry-propagate adders off the critical path; Karatsuba's recombination brings them back.
+
+**Overall.** A trade of speed for area that pays off only when area is the hard limit. At 32 and 64 bits Architecture 4 is faster and more efficient. At 128 bits on this device, Karatsuba is the only way to get a single-pass parallel multiplier, with 8× lower latency and 16× higher throughput than the best sequential design. A Karatsuba design with pipeline registers between recursion levels would recover much of the lost clock speed.
+
+## Final comparison of all six architectures
+
+**Latency (ns, lower is better)**
+
+| WIDTH | A1 Shift-and-add | A2 Radix-4 Booth | A3 CSA array | A4 Booth + Wallace | A5 Pipelined B + W | A6 Karatsuba |
+|---|---|---|---|---|---|---|
+| 8 | 25.8 | 21.1 | 12.0 | **10.4** | 18.5 | **10.4** |
+| 16 | 56.2 | 40.8 | 24.3 | **15.1** | 27.9 | **15.1** |
+| 32 | 144.0 | 82.3 | 47.4 | **20.2** | 45.5 | 33.7 |
+| 64 | 382.8 | 217.1 | 93.7 | **30.5** | 93.3 | 53.4 |
+| 128 | 1,202.0 | 674.5 | does not fit | does not fit | does not fit | **84.8** |
+
+**Throughput (multiplications/µs, higher is better)**
+
+| WIDTH | A1 | A2 | A3 | A4 | A5 | A6 |
+|---|---|---|---|---|---|---|
+| 8 | 38.7 | 47.4 | 167.1 | 192.9 | **323.7** | 192.9 |
+| 16 | 17.8 | 24.5 | 82.5 | 132.5 | **286.9** | 132.5 |
+| 32 | 6.9 | 12.2 | 42.2 | 98.9 | **197.8** | 59.3 |
+| 64 | 2.6 | 4.6 | 21.3 | 65.7 | **117.8** | 37.5 |
+| 128 | 0.83 | 1.48 | does not fit | does not fit | does not fit | **23.6** |
+
+**Logic elements (lower is better; device capacity 22,320)**
+
+| WIDTH | A1 | A2 | A3 | A4 | A5 | A6 |
+|---|---|---|---|---|---|---|
+| 8 | **36** | 47 | 160 | 160 | 207 | 160 |
+| 16 | **60** | 85 | 700 | 639 | 772 | 639 |
+| 32 | **109** | 150 | 2,951 | 2,317 | 2,739 | 2,126 |
+| 64 | **206** | 273 | 12,021 | 8,454 | 10,031 | 6,901 |
+| 128 | **399** | 535 | 48,777 (219 %) | 32,716 (147 %) | 38,154 (171 %) | 21,386 (96 %) |
+
+**Registers**
+
+| WIDTH | A1 | A2 | A3 | A4 | A5 | A6 |
+|---|---|---|---|---|---|---|
+| 8 | **30** | 33 | 34 | 34 | 200 | 34 |
+| 16 | **55** | 58 | 66 | 66 | 676 | 66 |
+| 32 | **104** | 107 | 130 | 130 | 2,281 | 130 |
+| 64 | **201** | 204 | 258 | 258 | 8,082 | 258 |
+| 128 | **394** | 397 | 514 | 514 | 30,089 | 514 |
+
+**Area × latency (LE·ns, lower is better)**
+
+| WIDTH | A1 | A2 | A3 | A4 | A5 | A6 |
+|---|---|---|---|---|---|---|
+| 8 | **929** | 992 | 1,920 | 1,664 | 3,830 | 1,664 |
+| 16 | **3,372** | 3,468 | 17,010 | 9,649 | 21,539 | 9,649 |
+| 32 | 15,696 | **12,345** | 139,877 | 46,803 | 124,625 | 71,646 |
+| 64 | 78,857 | **59,268** | 1,126,368 | 257,847 | 935,892 | 368,513 |
+| 128 | 479,598 | **360,858** | – | – | – | 1,813,533 |
+
+**Throughput per LE (multiplications/µs per LE, higher is better)**
+
+| WIDTH | A1 | A2 | A3 | A4 | A5 | A6 |
+|---|---|---|---|---|---|---|
+| 8 | 1.08 | 1.01 | 1.04 | 1.21 | **1.56** | 1.21 |
+| 16 | 0.30 | 0.29 | 0.12 | 0.21 | **0.37** | 0.21 |
+| 32 | 0.064 | **0.081** | 0.014 | 0.043 | 0.072 | 0.028 |
+| 64 | 0.013 | **0.017** | 0.002 | 0.008 | 0.012 | 0.005 |
+| 128 | 0.0021 | **0.0028** | – | – | – | 0.0011 |
+
+No design used any memory bits or embedded multipliers at any width: every result comes from the hand-built structures, not from multipliers inferred by Quartus.
+
+### Findings
+
+- **Lowest latency:** Architecture 4 at 8–64 bits (identical to Architecture 6 at 8 and 16 bits). At 128 bits, Architecture 6 is the only parallel design that fits and the fastest by far.
+- **Highest throughput:** Architecture 5 at 8–64 bits; Architecture 6 at 128 bits.
+- **Lowest logic cost:** Architecture 1 at every width, with linear growth.
+- **Most efficient:** by area × latency, Architecture 1 at 8 and 16 bits and Architecture 2 from 32 bits on. By throughput per LE, Architecture 5 at 8 and 16 bits and Architecture 2 from 32 bits on.
+- **Scaling.** Sequential designs grow linearly in logic, and their latency grows roughly with WIDTH². Parallel designs grow with WIDTH² in logic: of these, the array has linear delay and the Wallace tree logarithmic delay plus a linear final adder. Karatsuba trades back some of that logic for longer delay.
+- **What limits each design's clock:** one carry chain on the dedicated carry logic (A1, A2); WIDTH rows of LUT-based adders over general routing (A3); the Booth encoder, about log(WIDTH) tree levels and a 2 × WIDTH-bit final adder (A4); the slowest pipeline stage, the final adder from 32 bits on (A5); a chain of carry-propagate adders at every recursion level (A6).
+
+### Final Architecture Selection
+
+**(i) Performance (latency).** Use **Architecture 4 (Radix-4 Booth + Wallace tree)** up to 64 bits, and **Architecture 6 (Karatsuba)** at 128 bits on this device. Where throughput matters more than latency, use **Architecture 5 (pipelined Booth + Wallace)** up to 64 bits.
+
+**(ii) Logic resources (cost).** Use **Architecture 1 (Sequential shift-and-add)** at every width. For a good balance of cost and speed from 32 bits on, use **Architecture 2 (Sequential radix-4 Booth)**: it is about 43 % faster than Architecture 1 for about a third more logic, and the most efficient design overall at those widths.
+
+| Goal | 8–16 bits | 32–64 bits | 128 bits (this device) |
+|---|---|---|---|
+| Lowest latency | A4 | A4 | A6 |
+| Highest throughput | A5 | A5 | A6 |
+| Lowest logic cost | A1 | A1 | A1 |
+| Best balance | A1 | A2 | A2 |
