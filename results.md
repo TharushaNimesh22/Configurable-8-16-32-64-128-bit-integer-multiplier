@@ -813,7 +813,512 @@ The slope (about 55 ps per bit) is the same carry chain as in Architecture 1. Th
 
 ---
 
-## Architecture 3: Sequential Radix-4 Booth Multiplier
+## Architecture 3: Carry-Save Array Multiplier (combinational)
+
+`ARCH = 2` · files `mult_array_csa.v`, `csa.v`
+
+The whole pencil-and-paper multiplication built in hardware at once. All `WIDTH` partial products (`a AND b[i]`, shifted by `i`) are generated in parallel. They are added row by row through a chain of carry-save adders (3:2 compressors, with no carry propagation inside a row). One final carry-propagate adder (CPA) then produces the product. The core is purely combinational. `int_mult_top` registers its inputs and output, so the latency is 2 cycles, and a **new multiplication can start every cycle**.
+
+**Throughput** (multiplications per µs) is shown from this architecture on. For the sequential designs it is Fmax ÷ latency in cycles; for this one it is Fmax.
+
+### 8-bit multiplication (`WIDTH = 8`)
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 160 | 22,320 | < 1 % |
+| Total registers | 34 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 32 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 160 (33) | 34 (34) |
+| └ `mult_array_csa:g_comb.g_arr.u_core` | 149 (54) | 0 (0) |
+| &nbsp;&nbsp;&nbsp;└ `csa:g_row[1].u_csa` | 7 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `csa:g_row[2].u_csa` | 17 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `csa:g_row[3].u_csa` | 15 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `csa:g_row[4]` … `g_row[7]` | 14 each | 0 |
+
+**Register count check.** All 34 registers are in `int_mult_top`: input registers `a_r` (8) + `b_r` (8), output register `p_r` (16), and valid flags `v1` + `v2` (2). The multiplier core has **no registers**; it is purely combinational. The 54 logic cells directly in `mult_array_csa` are the partial-product AND gates and the final adder. Row 1 is smaller than the others because its carry input is constant zero, so it simplifies.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **167.08 MHz** |
+| Restricted Fmax | 167.08 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 5.985 ns |
+| Setup slack at the 5 ns target | −0.985 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 2 cycles (input register → output register) |
+| **Latency (ns)** | **2 × 5.985 = 12.0 ns** |
+| **Throughput** | **167.1 multiplications/µs** (one per cycle) |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `g_comb.b_r[0]` (input register in `int_mult_top`) |
+| To | `g_comb.p_r[15]` (output register in `int_mult_top`) |
+| Data delay | 6.259 ns |
+| Clock skew | +0.279 ns |
+| Number of logic levels | **8** |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 17 | 3.022 ns | 48 % |
+| IC (routing) | 16 | 3.038 ns | 49 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 3 % |
+
+The 10 slowest paths start at `b_r[0]`, `b_r[1]`, `b_r[2]`, `a_r[3]` or `a_r[6]` and end in `p_r[13]`, `p_r[14]` or `p_r[15]`.
+
+**Interpretation.** The path runs through the whole array: `b_r[0]` builds partial-product row 0 (AND gates), the signal passes down all 7 carry-save rows, then through the final carry-propagate adder into the top product bit `p_r[15]`. Each CSA row is a full adder built from LUTs, so between rows the signal travels over **general routing**, not the dedicated carry chain used by Architectures 1 and 2. That explains both the 8 logic levels (against 2–3) and the routing share of about half the delay (49 %, against about 40 %). The data delay (6.259 ns) is longer than the clock period (5.985 ns) because of the +0.279 ns clock skew.
+
+**Compared with Architectures 1 and 2 (8-bit).** Fmax is lower (167.08 MHz, against 348.55 and 284.58 MHz) because the whole multiplication must fit in one clock period. But there are only 2 cycles, so latency is **12.0 ns: 54 % less than Architecture 1 (25.8 ns) and 43 % less than Architecture 2 (21.1 ns)**. Throughput is 167.1 multiplications/µs, about 4.3× Architecture 1 (38.7) and 3.5× Architecture 2 (47.4). The cost is logic: 160 logic elements, 4.4× Architecture 1 and 3.4× Architecture 2.
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | Exhaustive: all 65,536 input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 2 cycles |
+| Simulated time | 873,675 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=8 ARCH=2 : 65536 tests, 0 errors, latency=2 cycles -> PASS
+```
+
+### 16-bit multiplication (`WIDTH = 16`)
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 700 | 22,320 | 3 % |
+| Total registers | 66 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 64 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 700 (62) | 66 (66) |
+| └ `mult_array_csa:g_comb.g_arr.u_core` | 679 (234) | 0 (0) |
+| &nbsp;&nbsp;&nbsp;└ `csa:g_row[1].u_csa` | 13 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `csa:g_row[2].u_csa` | 39 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `csa:g_row[3]` … `g_row[15]` | 29–32 each | 0 |
+
+**Register count check.** All 66 registers are in `int_mult_top`: `a_r` (16) + `b_r` (16) + `p_r` (32) + `v1` + `v2` (2). The core has no registers. As at 8 bits, row 1 is smallest because its carry input is constant zero.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **82.47 MHz** |
+| Restricted Fmax | 82.47 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 12.126 ns |
+| Setup slack at the 5 ns target | −7.126 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 2 cycles (input register → output register) |
+| **Latency (ns)** | **2 × 12.126 = 24.3 ns** |
+| **Throughput** | **82.5 multiplications/µs** (one per cycle) |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `g_comb.b_r[0]` (input register in `int_mult_top`) |
+| To | `g_comb.p_r[31]` (output register in `int_mult_top`) |
+| Data delay | 12.386 ns |
+| Clock skew | +0.265 ns |
+| Number of logic levels | **16** |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 33 | 4.962 ns | 40 % |
+| IC (routing) | 32 | 7.225 ns | **58 %** |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 2 % |
+
+Eight of the 10 slowest paths start at `b_r[0]` and two at `a_r[6]`. All end in `p_r[30]` or `p_r[31]`.
+
+**Compared with 8-bit.** The path is the same: `b_r[0]` → partial-product row 0 → all 15 CSA rows → final adder → top product bit. It confirms the two scaling laws of the array multiplier:
+
+- **Delay grows linearly with WIDTH.** Logic levels doubled (8 → 16) and the clock period grew 2.03× (5.985 → 12.126 ns), so Fmax roughly halved (167.08 → 82.47 MHz).
+- **Logic grows with WIDTH².** Logic elements grew 4.4× (160 → 700).
+
+Routing became the largest part of the delay (49 % → 58 %). Each CSA row is a LUT-based full adder connected to the next row over general routing, so every extra row adds a routing hop. The dedicated carry chain is used only in the final adder.
+
+**Compared with Architectures 1 and 2 (16-bit).** Latency is **24.3 ns: 57 % less than Architecture 1 (56.2 ns) and 40 % less than Architecture 2 (40.8 ns)**. Throughput is 82.5 multiplications/µs, 4.6× Architecture 1 (17.8) and 3.4× Architecture 2 (24.5). The cost is 700 logic elements, 11.7× Architecture 1 and 8.2× Architecture 2. The area × delay product (17,010 LE·ns) is about 5× worse than either sequential design (3,372 and 3,468 LE·ns).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 2 cycles |
+| Simulated time | 26,975 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=16 ARCH=2 : 2012 tests, 0 errors, latency=2 cycles -> PASS
+```
+
+### 32-bit multiplication (`WIDTH = 32`)
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 2,951 | 22,320 | 13 % |
+| Total registers | 130 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 128 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 2,951 (127) | 130 (130) |
+| └ `mult_array_csa:g_comb.g_arr.u_core` | 2,903 (980) | 0 (0) |
+
+**Register count check.** All 130 registers are in `int_mult_top`: `a_r` (32) + `b_r` (32) + `p_r` (64) + `v1` + `v2` (2). The core has no registers.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **42.19 MHz** |
+| Restricted Fmax | 42.19 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 23.703 ns |
+| Setup slack at the 5 ns target | −18.703 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 2 cycles (input register → output register) |
+| **Latency (ns)** | **2 × 23.703 = 47.4 ns** |
+| **Throughput** | **42.2 multiplications/µs** (one per cycle) |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `g_comb.b_r[0]` (input register in `int_mult_top`) |
+| To | `g_comb.p_r[63]` (output register in `int_mult_top`) |
+| Data delay | 23.958 ns |
+| Clock skew | +0.260 ns |
+| Number of logic levels | **32** |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 53 | 9.162 ns | 38 % |
+| IC (routing) | 52 | 14.597 ns | **61 %** |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 1 % |
+
+All 10 slowest paths start at `b_r[0]` and end in `p_r[62]` or `p_r[63]`.
+
+**Compared with 16-bit.** The same path through all 31 CSA rows and the final adder. The scaling laws hold again: logic levels equal WIDTH (32), the clock period grew 1.95× (12.126 → 23.703 ns) so Fmax roughly halved (82.47 → 42.19 MHz), and logic elements grew 4.2× (700 → 2,951). Routing now makes up 61 % of the delay.
+
+**Compared with Architectures 1 and 2 (32-bit).** Latency is **47.4 ns: 67 % less than Architecture 1 (144.0 ns) and 42 % less than Architecture 2 (82.3 ns)**. Throughput is 42.2 multiplications/µs, 6.1× Architecture 1 (6.9) and 3.5× Architecture 2 (12.2). The cost is 2,951 logic elements, 27× Architecture 1 and 20× Architecture 2. The area × delay product (139,877 LE·ns) is about 9–11× worse than the sequential designs (15,696 and 12,345 LE·ns).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 2 cycles |
+| Simulated time | 26,975 ns |
+
+The simulated time is the same as at 16 bits. The design accepts one test per cycle, and the testbench's random pauses follow the same sequence on every run (fixed random seed), so 2,012 tests take the same number of cycles at any width.
+
+ModelSim transcript:
+
+```
+# WIDTH=32 ARCH=2 : 2012 tests, 0 errors, latency=2 cycles -> PASS
+```
+### 64-bit multiplication (`WIDTH = 64`)
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 12,021 | 22,320 | **54 %** |
+| Total registers | 258 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 256 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 12,021 (257) | 258 (258) |
+| └ `mult_array_csa:g_comb.g_arr.u_core` | 11,921 (4,006) | 0 (0) |
+
+**Register count check.** All 258 registers are in `int_mult_top`: `a_r` (64) + `b_r` (64) + `p_r` (128) + `v1` + `v2` (2). The core has no registers.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **21.34 MHz** |
+| Restricted Fmax | 21.34 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 46.866 ns |
+| Setup slack at the 5 ns target | −41.866 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 2 cycles (input register → output register) |
+| **Latency (ns)** | **2 × 46.866 = 93.7 ns** |
+| **Throughput** | **21.3 multiplications/µs** (one per cycle) |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `g_comb.b_r[1]` (input register in `int_mult_top`) |
+| To | `g_comb.p_r[127]` (output register in `int_mult_top`) |
+| Data delay | 47.106 ns |
+| Clock skew | +0.245 ns |
+| Number of logic levels | **64** |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 115 | 16.091 ns | 34 % |
+| IC (routing) | 114 | 30.816 ns | **65 %** |
+| uTco (register clock-to-output) | 1 | 0.199 ns | < 1 % |
+
+All 10 slowest paths start at `b_r[1]` and end in `p_r[126]` or `p_r[127]`.
+
+**Compared with 32-bit.** The same path through the full array; it starts at `b_r[1]` instead of `b_r[0]`, another partial-product select bit at the top of the array, due to placement. The scaling laws hold again: logic levels equal WIDTH (64), the clock period grew 1.98× (23.703 → 46.866 ns) so Fmax halved (42.19 → 21.34 MHz), and logic elements grew 4.07× (2,951 → 12,021), now over half the device. Routing makes up 65 % of the delay.
+
+**Compared with Architectures 1 and 2 (64-bit).** Latency is **93.7 ns: 76 % less than Architecture 1 (382.8 ns) and 57 % less than Architecture 2 (217.1 ns)**. Throughput is 21.3 multiplications/µs, 8.2× Architecture 1 (2.6) and 4.6× Architecture 2 (4.6). The cost is 12,021 logic elements, 58× Architecture 1 and 44× Architecture 2. The area × delay product (1,126,368 LE·ns) is 14–19× worse than the sequential designs (78,857 and 59,268 LE·ns).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 2 cycles |
+| Simulated time | 26,975 ns (same as 16 and 32 bits; see the note under 32-bit) |
+
+ModelSim transcript:
+
+```
+# WIDTH=64 ARCH=2 : 2012 tests, 0 errors, latency=2 cycles -> PASS
+```
+
+### 128-bit multiplication (`WIDTH = 128`)
+
+**Result: does not fit on the EP4CE22F17C6.** Analysis & Synthesis succeeded, but the Fitter failed.
+
+#### Resources
+
+| Resource | Needed | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 48,777 | 22,320 | **219 %** |
+| Total registers | 514 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 512 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+**Register count check.** `a_r` (128) + `b_r` (128) + `p_r` (256) + `v1` + `v2` (2) = **514**.
+
+Fitter error:
+
+```
+Error (170011): Design contains 49031 blocks of type combinational node.  However, the device contains only 22320 blocks.
+Error (171000): Can't fit design in device
+```
+
+The Fitter Resource Utilization by Entity table shows 0 logic cells, because the Fitter stopped before placement. The logic-element count above comes from Analysis & Synthesis. Logic grew 4.06× from 64 bits (12,021 → 48,777), following the WIDTH² trend.
+
+#### Timing
+
+No timing results are available, because timing analysis requires a placed design.
+
+**Estimate, extrapolated from 8–64 bits (not measured).** The clock period has been about 0.74 ns × WIDTH at every width, which gives:
+
+| Metric | Estimated value |
+|---|---|
+| Clock period | ≈ 94 ns |
+| Fmax | ≈ 10.6 MHz |
+| Latency | ≈ 2 × 94 = 188 ns |
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 2 cycles |
+| Simulated time | 26,975 ns (same as other widths; see the note under 32-bit) |
+
+ModelSim transcript:
+
+```
+# WIDTH=128 ARCH=2 : 2012 tests, 0 errors, latency=2 cycles -> PASS
+```
+
+The design is functionally correct at 128 bits; it is simply too large for this device.
+
+### Summary across widths
+
+| WIDTH | Logic elements | Registers | Memory bits | Emb. mult. | Fmax (MHz) | Latency (cycles) | Latency (ns) | Throughput (mult/µs) | Critical path | Simulation |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 8 | 160 | 34 | 0 | 0 | 167.08 | 2 | 12.0 | 167.1 | `b_r[0]` → `p_r[15]` | PASS (65,536 / 65,536) |
+| 16 | 700 | 66 | 0 | 0 | 82.47 | 2 | 24.3 | 82.5 | `b_r[0]` → `p_r[31]` | PASS (2,012 / 2,012) |
+| 32 | 2,951 | 130 | 0 | 0 | 42.19 | 2 | 47.4 | 42.2 | `b_r[0]` → `p_r[63]` | PASS (2,012 / 2,012) |
+| 64 | 12,021 | 258 | 0 | 0 | 21.34 | 2 | 93.7 | 21.3 | `b_r[1]` → `p_r[127]` | PASS (2,012 / 2,012) |
+| 128 | 48,777 (219 %) | 514 | 0 | 0 | **does not fit** (est. ≈ 10.6) | 2 | est. ≈ 188 | est. ≈ 10.6 | – | PASS (2,012 / 2,012) |
+
+### Conclusions for the Carry-Save Array Multiplier
+
+**Logic grows with WIDTH².** Logic elements follow about 3 × WIDTH², growing about 4× each time the width doubles. At 64 bits the design already uses 54 % of the device; at 128 bits it needs 219 % and does not fit. The registers are only the input and output registers in `int_mult_top` (4 × WIDTH + 2); the core has none. No memory bits and **no embedded multipliers** were used at any width.
+
+**Delay grows linearly with WIDTH, about 0.74 ns per bit.** The critical path always runs from a partial-product select bit (`b_r[0]` or `b_r[1]`) through every carry-save row and the final adder to the top product bit. The number of logic levels equals WIDTH at every width (8, 16, 32, 64), and the clock period fits:
+
+    T ≈ 0.74 ns × WIDTH
+
+| WIDTH | Clock period (ns) | Period per bit (ns) | Routing share |
+|---|---|---|---|
+| 8 | 5.985 | 0.748 | 49 % |
+| 16 | 12.126 | 0.758 | 58 % |
+| 32 | 23.703 | 0.741 | 61 % |
+| 64 | 46.866 | 0.732 | 65 % |
+
+Each extra bit adds one CSA row, about 0.74 ns: about 14× the ~0.054 ns per bit of the dedicated carry chain used by Architectures 1 and 2. Each row is a LUT-based full adder connected to the next row over general routing, and routing grows to 65 % of the delay.
+
+**Latency grows linearly, so the advantage over the sequential designs grows with width.** With only 2 cycles, latency is 2 × T, which is proportional to WIDTH. The sequential designs grow roughly with WIDTH², so the array's latency saving rises from 54 % to 76 % against Architecture 1, and from 43 % to 57 % against Architecture 2, between 8 and 64 bits.
+
+**Overall.** The lowest latency and by far the highest throughput (a new result every cycle), paid for with WIDTH² logic. It is practical on this device up to 64 bits only.
+
+## Comparison of Architectures 1–3
+
+**Latency (ns)**
+
+| WIDTH | A1 Shift-and-add | A2 Radix-4 Booth | A3 CSA array |
+|---|---|---|---|
+| 8 | 25.8 | 21.1 | **12.0** |
+| 16 | 56.2 | 40.8 | **24.3** |
+| 32 | 144.0 | 82.3 | **47.4** |
+| 64 | 382.8 | 217.1 | **93.7** |
+| 128 | 1,202.0 | **674.5** | does not fit (est. ≈ 188) |
+
+**Throughput (multiplications/µs)**
+
+| WIDTH | A1 | A2 | A3 |
+|---|---|---|---|
+| 8 | 38.7 | 47.4 | **167.1** |
+| 16 | 17.8 | 24.5 | **82.5** |
+| 32 | 6.9 | 12.2 | **42.2** |
+| 64 | 2.6 | 4.6 | **21.3** |
+| 128 | 0.83 | **1.48** | does not fit |
+
+**Logic elements**
+
+| WIDTH | A1 | A2 | A3 |
+|---|---|---|---|
+| 8 | **36** | 47 | 160 |
+| 16 | **60** | 85 | 700 |
+| 32 | **109** | 150 | 2,951 |
+| 64 | **206** | 273 | 12,021 |
+| 128 | **399** | 535 | 48,777 (does not fit) |
+
+**Area × delay (LE·ns, lower is better)**
+
+| WIDTH | A1 | A2 | A3 |
+|---|---|---|---|
+| 8 | **929** | 992 | 1,920 |
+| 16 | **3,372** | 3,468 | 17,010 |
+| 32 | 15,696 | **12,345** | 139,877 |
+| 64 | 78,857 | **59,268** | 1,126,368 |
+| 128 | 479,598 | **360,858** | – |
+
+**Findings**
+
+- **Lowest cost:** Architecture 1 at every width. Logic grows linearly, about 3 LEs per bit.
+- **Most efficient (area × delay):** Architecture 1 at 8 and 16 bits; Architecture 2 from 32 bits on.
+- **Lowest latency and highest throughput:** Architecture 3 up to 64 bits, 2–8× the throughput of the sequential designs. Its WIDTH² logic makes its area × delay the worst of the three, and it does not fit at 128 bits.
+- **At 128 bits on this device,** Architecture 2 is the fastest design that fits.
+- **The limiting delay differs by structure.** The sequential designs are limited by one carry chain on the dedicated fast carry logic (about 0.054 ns per bit). The array is limited by WIDTH rows of LUT-based adders over general routing (about 0.74 ns per bit).
+
+---
+
+## Architecture 4: Radix-4 Booth + Wallace tree
+
+### 16-bit multiplication (`WIDTH = 16`)
+
+### 32-bit multiplication (`WIDTH = 32`)
+
+### 64-bit multiplication (`WIDTH = 64`)
+
+### 128-bit multiplication (`WIDTH = 128`)
+
+### Summary across widths
+
+| WIDTH | Logic elements | Registers | Memory bits | Emb. mult. | Fmax (MHz) | Latency (cycles) | Latency (ns) | Critical path | Simulation |
+|---|---|---|---|---|---|---|---|---|---|
+| 8 | 36 | 30 | 0 | 0 | 348.55 | 9 | 25.8 | `lo[0]` → `hi[7]` | PASS (65,536 / 65,536) |
+| 16 | 60 | 55 | 0 | 0 | 302.76 | 17 | 56.2 | `lo[0]` → `hi[15]` | PASS (2,012 / 2,012) |
+| 32 | 150 | 107 | 0 | 0 | 218.77 | 18 | 82.3 | `lo[0]` → `hi[32]` | PASS (2,012 / 2,012) |
+| 64 | 206 | 201 | 0 | 0 | 169.81 | 65 | 382.8 | `lo[0]` → `hi[63]` | PASS (2,012 / 2,012) |
+| 128 | 399 | 394 | 0 | 0 | 107.32 | 129 | 1,202.0 | `lo[0]` → `hi[122]` | PASS (2,012 / 2,012) |
+
+---
+
+## Architecture 5: Sequential Radix-4 Booth Multiplier
+
+### 16-bit multiplication (`WIDTH = 16`)
+
+### 32-bit multiplication (`WIDTH = 32`)
+
+### 64-bit multiplication (`WIDTH = 64`)
+
+### 128-bit multiplication (`WIDTH = 128`)
+
+### Summary across widths
+
+| WIDTH | Logic elements | Registers | Memory bits | Emb. mult. | Fmax (MHz) | Latency (cycles) | Latency (ns) | Critical path | Simulation |
+|---|---|---|---|---|---|---|---|---|---|
+| 8 | 36 | 30 | 0 | 0 | 348.55 | 9 | 25.8 | `lo[0]` → `hi[7]` | PASS (65,536 / 65,536) |
+| 16 | 60 | 55 | 0 | 0 | 302.76 | 17 | 56.2 | `lo[0]` → `hi[15]` | PASS (2,012 / 2,012) |
+| 32 | 150 | 107 | 0 | 0 | 218.77 | 18 | 82.3 | `lo[0]` → `hi[32]` | PASS (2,012 / 2,012) |
+| 64 | 206 | 201 | 0 | 0 | 169.81 | 65 | 382.8 | `lo[0]` → `hi[63]` | PASS (2,012 / 2,012) |
+| 128 | 399 | 394 | 0 | 0 | 107.32 | 129 | 1,202.0 | `lo[0]` → `hi[122]` | PASS (2,012 / 2,012) |
+
+---
+
+## Architecture 6: Sequential Radix-4 Booth Multiplier
 
 ### 16-bit multiplication (`WIDTH = 16`)
 
