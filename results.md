@@ -1549,11 +1549,143 @@ ModelSim transcript:
 
 ### 64-bit multiplication (`WIDTH = 64`)
 
-_Pending._
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 8,454 | 22,320 | **38 %** |
+| Total registers | 258 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 256 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 8,454 (255) | 258 (258) |
+| └ `mult_booth_wallace:g_comb.g_bw.u_core` | 8,310 (0) | 0 (0) |
+| &nbsp;&nbsp;&nbsp;└ `booth_r4_ppgen:u_pp` (34 Booth rows) | 3,470 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `wallace_tree:u_tree` (8 levels + final adder) | 4,840 | 0 |
+
+**Register count check.** All 258 registers are in `int_mult_top`: `a_r` (64) + `b_r` (64) + `p_r` (128) + `v1` + `v2` (2). The core has no registers.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **65.68 MHz** |
+| Restricted Fmax | 65.68 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 15.226 ns |
+| Setup slack at the 5 ns target | −10.226 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 2 cycles (input register → output register) |
+| **Latency (ns)** | **2 × 15.226 = 30.5 ns** |
+| **Throughput** | **65.7 multiplications/µs** (one per cycle) |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `g_comb.b_r[15]` (input register in `int_mult_top`) |
+| To | `g_comb.p_r[127]` (output register in `int_mult_top`) |
+| Data delay | 15.482 ns |
+| Clock skew | +0.261 ns |
+| Number of logic levels | **11** |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 98 | 7.928 ns | 51 % |
+| IC (routing) | 97 | 7.355 ns | 48 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 1 % |
+
+The 10 slowest paths start at various multiplier bits (`b_r[8]`, `b_r[15]`, `b_r[23]`, `b_r[24]`) or at `a_r[23]`, and end in `p_r[125]`–`p_r[127]`.
+
+**Interpretation.** The same structure as at 32 bits: a Booth encoder input → encoder and multiple select → 8 Wallace levels (34 → 23 → 16 → 11 → 8 → 6 → 4 → 3 → 2 rows) → final adder → top product bit, for 11 logic levels against 64 for the array. The final adder is now 128 bits long, and its carry chain is the growing part of the path: cell delay is 51 % of the data delay.
+
+**Compared with 32-bit.** The clock period grew 1.51× (10.110 → 15.226 ns), more than the 1.34× of the previous step. The Wallace tree added only 2 levels (6 → 8), but the final adder doubled in length (64 → 128 bits), and its delay grows linearly. From this width on, the final adder rather than the tree limits the speed. Logic grew 3.65× (2,317 → 8,454).
+
+**Compared with Architecture 3 (64-bit).** Fmax is **3.08× higher** (21.34 → 65.68 MHz), so latency is 67 % lower (93.7 → 30.5 ns), with 30 % fewer logic elements (12,021 → 8,454). Logic levels fell from 64 to 11. Across 8–64 bits, the tree's Fmax advantage over the array grew from +15 % to +208 %, and its logic saving from 0 % to 30 %.
+
+**Compared with Architectures 1 and 2 (64-bit).** Latency is 92 % less than Architecture 1 (382.8 ns) and 86 % less than Architecture 2 (217.1 ns). Throughput is 65.7 multiplications/µs, against 2.6 and 4.6. The area × delay product is 257,847 LE·ns: 4.4× better than the array (1,126,368), but still 3.3–4.4× the sequential designs (78,857 and 59,268).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 2 cycles |
+| Simulated time | 26,975 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=64 ARCH=3 : 2012 tests, 0 errors, latency=2 cycles -> PASS
+```
 
 ### 128-bit multiplication (`WIDTH = 128`)
 
-_Pending._
+**Result: does not fit on the EP4CE22F17C6.** Analysis & Synthesis succeeded, but the Fitter failed.
+
+#### Resources
+
+| Resource | Needed | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 32,716 | 22,320 | **147 %** |
+| Total registers | 514 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 512 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+**Register count check.** `a_r` (128) + `b_r` (128) + `p_r` (256) + `v1` + `v2` (2) = **514**.
+
+Fitter error:
+
+```
+Error (170011): Design contains 32970 blocks of type combinational node.  However, the device contains only 22320 blocks.
+Error (171000): Can't fit design in device
+```
+
+Logic grew 3.87× from 64 bits (8,454 → 32,716). The design needs 67 % of the logic of the 128-bit array (48,777 LEs), but still about 1.5× the device.
+
+**Structure check.** The synthesis log elaborates `wallace_tree` 11 times in a nested chain (`u_tree` plus 10 levels of `g_level.u_next`). The innermost instance is the 2-row end case with no carry-save adder, so the tree has **10 reduction levels** for the 66 Booth rows (66 → 44 → 30 → 20 → 14 → 10 → 7 → 5 → 4 → 3 → 2), as designed.
+
+#### Timing
+
+No timing results are available, because timing analysis requires a placed design.
+
+**Rough estimate (not measured).** From 32 to 64 bits the clock period grew by 5.1 ns, mostly because the final adder grew by 64 bits. From 64 to 128 bits the final adder grows by 128 bits and the tree by 2 levels, which suggests:
+
+| Metric | Estimated value |
+|---|---|
+| Clock period | ≈ 22–25 ns |
+| Fmax | ≈ 40–45 MHz |
+| Latency | ≈ 45–50 ns |
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | 12 directed corner cases + 2,000 random input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 2 cycles |
+| Simulated time | 26,975 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=128 ARCH=3 : 2012 tests, 0 errors, latency=2 cycles -> PASS
+```
+
+The design is functionally correct at 128 bits; it is simply too large for this device.
 
 ### Summary across widths
 
@@ -1562,8 +1694,69 @@ _Pending._
 | 8 | 160 | 34 | 0 | 0 | 192.94 | 2 | 10.4 | 192.9 | `b_r[4]` → `p_r[15]` | PASS (65,536 / 65,536) |
 | 16 | 639 | 66 | 0 | 0 | 132.49 | 2 | 15.1 | 132.5 | `b_r[9]` → `p_r[31]` | PASS (2,012 / 2,012) |
 | 32 | 2,317 | 130 | 0 | 0 | 98.91 | 2 | 20.2 | 98.9 | `b_r[7]` → `p_r[63]` | PASS (2,012 / 2,012) |
-| 64 | | | | | | | | | | |
-| 128 | | | | | | | | | | |
+| 64 | 8,454 | 258 | 0 | 0 | 65.68 | 2 | 30.5 | 65.7 | `b_r[15]` → `p_r[127]` | PASS (2,012 / 2,012) |
+| 128 | 32,716 (147 %) | 514 | 0 | 0 | **does not fit** (est. ≈ 40–45) | 2 | est. ≈ 45–50 | est. ≈ 40–45 | – | PASS (2,012 / 2,012) |
+
+### Conclusions for the Radix-4 Booth + Wallace Tree Multiplier
+
+**Logic grows with WIDTH², but with a smaller constant than the array.** Logic elements follow about 2 × WIDTH², against about 3 × WIDTH² for the array, growing 3.6–4.0× per doubling. Booth's halving of the row count gives a saving over the array that grows with width: 0 % at 8 bits, 9 % at 16, 21 % at 32, 30 % at 64, and 33 % at 128. The Booth partial-product generator is a steady 41–42 % of the core's logic, with the Wallace tree and final adder making up the rest. At 64 bits the design uses 38 % of the device; at 128 bits it needs 147 % and does not fit. No memory bits and **no embedded multipliers** were used at any width.
+
+**The tree's depth grows logarithmically.** The hierarchy and synthesis log confirm the designed reduction at every width: 3, 5, 6, 8 and 10 Wallace levels for 6, 10, 18, 34 and 66 Booth rows. The number of logic levels on the critical path grew only from 6 to 11 between 8 and 64 bits, against 8 to 64 for the array. The slowest paths start at many different multiplier bits, because every Booth row passes through a similar depth of tree.
+
+**At large widths, the final adder limits the speed.** The clock period grew 1.46×, 1.34× and 1.51× per doubling, against about 2× for the array. The final carry-propagate adder is 2 × WIDTH bits long and grows linearly, while the tree adds only about one or two levels per doubling. The rise to 1.51× from 32 to 64 bits, and the cell share of the delay rising from 41 % to 51 %, show the 128-bit final adder taking over as the limiting part. A faster final adder (for example a carry-select or prefix adder) would be the next improvement.
+
+**Overall.** The fastest design that fits at 8–64 bits, in both latency and throughput, and better than the array in every respect except logic at 8 bits, where the two are equal. Its area × delay is still 3–4× worse than the sequential designs.
+
+## Comparison of Architectures 1–4
+
+**Latency (ns)**
+
+| WIDTH | A1 Shift-and-add | A2 Radix-4 Booth | A3 CSA array | A4 Booth + Wallace |
+|---|---|---|---|---|
+| 8 | 25.8 | 21.1 | 12.0 | **10.4** |
+| 16 | 56.2 | 40.8 | 24.3 | **15.1** |
+| 32 | 144.0 | 82.3 | 47.4 | **20.2** |
+| 64 | 382.8 | 217.1 | 93.7 | **30.5** |
+| 128 | 1,202.0 | **674.5** | does not fit (est. ≈ 188) | does not fit (est. ≈ 45–50) |
+
+**Throughput (multiplications/µs)**
+
+| WIDTH | A1 | A2 | A3 | A4 |
+|---|---|---|---|---|
+| 8 | 38.7 | 47.4 | 167.1 | **192.9** |
+| 16 | 17.8 | 24.5 | 82.5 | **132.5** |
+| 32 | 6.9 | 12.2 | 42.2 | **98.9** |
+| 64 | 2.6 | 4.6 | 21.3 | **65.7** |
+| 128 | 0.83 | **1.48** | does not fit | does not fit |
+
+**Logic elements**
+
+| WIDTH | A1 | A2 | A3 | A4 |
+|---|---|---|---|---|
+| 8 | **36** | 47 | 160 | 160 |
+| 16 | **60** | 85 | 700 | 639 |
+| 32 | **109** | 150 | 2,951 | 2,317 |
+| 64 | **206** | 273 | 12,021 | 8,454 |
+| 128 | **399** | 535 | 48,777 (does not fit) | 32,716 (does not fit) |
+
+**Area × delay (LE·ns, lower is better)**
+
+| WIDTH | A1 | A2 | A3 | A4 |
+|---|---|---|---|---|
+| 8 | **929** | 992 | 1,920 | 1,664 |
+| 16 | **3,372** | 3,468 | 17,010 | 9,649 |
+| 32 | 15,696 | **12,345** | 139,877 | 46,803 |
+| 64 | 78,857 | **59,268** | 1,126,368 | 257,847 |
+| 128 | 479,598 | **360,858** | – | – |
+
+**Findings**
+
+- **Lowest latency and highest throughput:** Architecture 4 at every width that fits (8–64 bits). At 64 bits it is 86 % faster than Architecture 2 and 14× its throughput.
+- **Lowest cost:** Architecture 1 at every width, with linear logic growth (about 3 LEs per bit).
+- **Most efficient (area × delay):** Architecture 1 at 8 and 16 bits; Architecture 2 from 32 bits on.
+- **At 128 bits on this device,** only the sequential designs fit, and Architecture 2 is the fastest of them.
+- **The parallel designs trade WIDTH² logic for speed.** Between them, the Wallace tree beats the array at every width: logarithmic instead of linear depth, and about two-thirds of the logic at large widths.
+- **What limits each design:** a single carry chain on the dedicated carry logic (A1, A2); WIDTH rows of LUT-based adders over general routing (A3); the Booth encoder plus about log(WIDTH) tree levels plus a 2 × WIDTH-bit final adder (A4).
 
 ---
 
