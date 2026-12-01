@@ -1274,25 +1274,137 @@ Each extra bit adds one CSA row, about 0.74 ns: about 14× the ~0.054 ns per bit
 
 ---
 
-## Architecture 4: Radix-4 Booth + Wallace tree
+## Architecture 4: Radix-4 Booth + Wallace Tree Multiplier (combinational)
+
+`ARCH = 3` · files `mult_booth_wallace.v`, `booth_r4_ppgen.v`, `wallace_tree.v`, `csa.v`
+
+A parallel multiplier that attacks both weaknesses of the array (Architecture 3):
+
+1. **Radix-4 Booth recoding** cuts the number of partial-product rows from WIDTH to WIDTH/2 + 2.
+2. **A Wallace tree** adds the rows in parallel groups of three with carry-save adders. Each level turns N rows into about 2N/3, so the number of levels grows **logarithmically** with WIDTH, instead of linearly as in the array's chain.
+3. **A final carry-propagate adder** adds the last two rows.
+
+Like Architecture 3, the core is combinational: `int_mult_top` registers its inputs and output, the latency is 2 cycles, and a new multiplication can start every cycle.
+
+| WIDTH | Booth rows | Wallace levels | Array rows in series (A3) |
+|---|---|---|---|
+| 8 | 6 | 3 | 7 |
+| 16 | 10 | 5 | 15 |
+| 32 | 18 | 6 | 31 |
+| 64 | 34 | 8 | 63 |
+| 128 | 66 | 10 | 127 |
+
+### 8-bit multiplication (`WIDTH = 8`)
+
+#### Resources
+
+| Resource | Used | Available | Utilization |
+|---|---|---|---|
+| Total logic elements | 160 | 22,320 | < 1 % |
+| Total registers | 34 | – | – |
+| Total pins | 5 | 154 | 3 % |
+| Total virtual pins | 32 | – | – |
+| Total memory bits | 0 | 608,256 | 0 % |
+| Embedded multiplier 9-bit elements | **0** | 132 | 0 % |
+| Total PLLs | 0 | 4 | 0 % |
+
+Breakdown by entity (Fitter Resource Utilization by Entity):
+
+| Entity | Logic cells | Dedicated logic registers |
+|---|---|---|
+| `int_mult_top` | 160 (34) | 34 (34) |
+| └ `mult_booth_wallace:g_comb.g_bw.u_core` | 143 (0) | 0 (0) |
+| &nbsp;&nbsp;&nbsp;└ `booth_r4_ppgen:u_pp` | 57 | 0 |
+| &nbsp;&nbsp;&nbsp;└ `wallace_tree:u_tree` (level 1: 6 → 4 rows) | 86 (0) | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `csa:g_level.g_csa[0]`, `g_csa[1]` | 19, 13 | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `wallace_tree:g_level.u_next` (level 2: 4 → 3 rows) | 54 (0) | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `csa:g_level.g_csa[0]` | 25 | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `wallace_tree:g_level.u_next` (level 3: 3 → 2 rows) | 29 (0) | 0 |
+| &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ `csa:g_level.g_csa[0]` | 29 | 0 |
+
+**Register count check.** All 34 registers are in `int_mult_top`: `a_r` (8) + `b_r` (8) + `p_r` (16) + `v1` + `v2` (2). The core has no registers.
+
+**Structure check.** The hierarchy matches the design: Booth produces 6 rows, and the Wallace tree reduces them in 3 levels (6 → 4 → 3 → 2), with 2, 1 and 1 carry-save adders. The final adder (`p = s + c`) has no logic cells of its own (`mult_booth_wallace` shows 143 (0)). Quartus appears to have merged it into the last Wallace level's logic cells.
+
+#### Timing
+
+| Metric | Value |
+|---|---|
+| **Fmax** | **192.94 MHz** |
+| Restricted Fmax | 192.94 MHz (limited by the logic) |
+| Critical path delay (clock period at Fmax) | 5.183 ns |
+| Setup slack at the 5 ns target | −0.183 ns (target not met; expected, since the target is deliberately tight) |
+| Latency | 2 cycles (input register → output register) |
+| **Latency (ns)** | **2 × 5.183 = 10.4 ns** |
+| **Throughput** | **192.9 multiplications/µs** (one per cycle) |
+
+#### Critical path
+
+| Item | Value |
+|---|---|
+| From | `g_comb.b_r[4]` (input register in `int_mult_top`) |
+| To | `g_comb.p_r[15]` (output register in `int_mult_top`) |
+| Data delay | 5.469 ns |
+| Clock skew | +0.291 ns |
+| Number of logic levels | **6** |
+
+Data-delay breakdown (Path #1, data arrival):
+
+| Component | Count | Delay | Share |
+|---|---|---|---|
+| Cell (logic) | 13 | 2.545 ns | 47 % |
+| IC (routing) | 12 | 2.725 ns | 50 % |
+| uTco (register clock-to-output) | 1 | 0.199 ns | 4 % |
+
+The 10 slowest paths start at `b_r[2]`, `b_r[4]` or `b_r[5]` and end in `p_r[13]`, `p_r[14]` or `p_r[15]`.
+
+**Interpretation.** The path starts at multiplier bits that feed the Booth encoder: `b_r[3]`–`b_r[5]` form Booth digit 2. It passes through the encoder and multiple-select logic, the 3 Wallace levels, and the final adder into the top product bit. That is 6 logic levels, against 8 for the array at this width. Routing is about half the delay, as in the array, because the carry-save adders are LUT-based and connected over general routing.
+
+**Compared with Architecture 3 (8-bit).** The same logic count (160 LEs), but Fmax is 15 % higher (167.08 → 192.94 MHz), so latency falls 13 % (12.0 → 10.4 ns). The gain is small at 8 bits because the array has only 7 rows here, and the Booth encoder adds logic levels of its own. The tree's advantage should grow with width (see the table above).
+
+**Compared with Architectures 1 and 2 (8-bit).** Latency is 60 % less than Architecture 1 (25.8 ns) and 51 % less than Architecture 2 (21.1 ns). Throughput is 192.9 multiplications/µs, the highest so far. The area × delay product is 1,664 LE·ns: better than the array (1,920), but still worse than the sequential designs (929 and 992).
+
+#### Functional simulation
+
+| Item | Value |
+|---|---|
+| Test type | Exhaustive: all 65,536 input pairs |
+| Result | **PASS** |
+| Errors | 0 |
+| Measured latency | 2 cycles |
+| Simulated time | 873,675 ns |
+
+ModelSim transcript:
+
+```
+# WIDTH=8 ARCH=3 : 65536 tests, 0 errors, latency=2 cycles -> PASS
+```
 
 ### 16-bit multiplication (`WIDTH = 16`)
 
+_Pending._
+
 ### 32-bit multiplication (`WIDTH = 32`)
+
+_Pending._
 
 ### 64-bit multiplication (`WIDTH = 64`)
 
+_Pending._
+
 ### 128-bit multiplication (`WIDTH = 128`)
+
+_Pending._
 
 ### Summary across widths
 
-| WIDTH | Logic elements | Registers | Memory bits | Emb. mult. | Fmax (MHz) | Latency (cycles) | Latency (ns) | Critical path | Simulation |
-|---|---|---|---|---|---|---|---|---|---|
-| 8 | 36 | 30 | 0 | 0 | 348.55 | 9 | 25.8 | `lo[0]` → `hi[7]` | PASS (65,536 / 65,536) |
-| 16 | 60 | 55 | 0 | 0 | 302.76 | 17 | 56.2 | `lo[0]` → `hi[15]` | PASS (2,012 / 2,012) |
-| 32 | 150 | 107 | 0 | 0 | 218.77 | 18 | 82.3 | `lo[0]` → `hi[32]` | PASS (2,012 / 2,012) |
-| 64 | 206 | 201 | 0 | 0 | 169.81 | 65 | 382.8 | `lo[0]` → `hi[63]` | PASS (2,012 / 2,012) |
-| 128 | 399 | 394 | 0 | 0 | 107.32 | 129 | 1,202.0 | `lo[0]` → `hi[122]` | PASS (2,012 / 2,012) |
+| WIDTH | Logic elements | Registers | Memory bits | Emb. mult. | Fmax (MHz) | Latency (cycles) | Latency (ns) | Throughput (mult/µs) | Critical path | Simulation |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 8 | 160 | 34 | 0 | 0 | 192.94 | 2 | 10.4 | 192.9 | `b_r[4]` → `p_r[15]` | PASS (65,536 / 65,536) |
+| 16 | | | | | | | | | | |
+| 32 | | | | | | | | | | |
+| 64 | | | | | | | | | | |
+| 128 | | | | | | | | | | |
 
 ---
 
